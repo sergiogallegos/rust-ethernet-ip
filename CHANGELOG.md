@@ -14,7 +14,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   Service Packet with general status `0x1E` (embedded service error) and still
   returns every embedded reply; the client treated `0x1E` as a failure of the
   whole packet, so one unknown tag turned all results into errors. Each
-  operation now gets its own result, as the batch API documents.
+  operation now gets its own result, as the batch API documents. With
+  `BatchConfig::continue_on_error` set to `false`, a failed operation still
+  stops the batch: `execute_batch` returns an error and no later packet is
+  sent, as before.
 
 ## [1.2.1] - 2026-08-22
 

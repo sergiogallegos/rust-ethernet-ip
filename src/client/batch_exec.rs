@@ -116,6 +116,23 @@ impl EipClient {
 
             match self.execute_operation_group(group).await {
                 Ok(mut group_results) => {
+                    // A packet can succeed as a whole while some of its
+                    // operations failed (general status 0x1E). Without
+                    // continue_on_error, that failure stops the batch before
+                    // any later packet is sent, as a failed packet does.
+                    if !self.batch_config.continue_on_error
+                        && let Some((operation, error)) = group_results.iter().find_map(|result| {
+                            result
+                                .result
+                                .as_ref()
+                                .err()
+                                .map(|error| (&result.operation, error))
+                        })
+                    {
+                        return Err(crate::error::EtherNetIpError::Protocol(format!(
+                            "Batch stopped after a failed operation ({operation:?}): {error}"
+                        )));
+                    }
                     all_results.append(&mut group_results);
                 }
                 Err(e) => {

@@ -2,7 +2,7 @@ mod plc_sim;
 
 use plc_sim::{SimBehavior, SimulatedPlc};
 use rust_ethernet_ip::error::EtherNetIpError;
-use rust_ethernet_ip::{BatchError, EipClient, PlcValue};
+use rust_ethernet_ip::{BatchConfig, BatchError, BatchOperation, EipClient, PlcValue};
 
 #[tokio::test]
 async fn simulated_plc_read_write_dint() {
@@ -531,6 +531,37 @@ async fn simulated_plc_read_array_range_real() {
             PlcValue::Real(10.5),
         ]
     );
+}
+
+#[tokio::test]
+async fn batch_stops_after_a_failed_packet_when_continue_on_error_is_off() {
+    // The simulator answers a packet with a failed service with 0x1E, like a
+    // CompactLogix 5380. With continue_on_error off, the write packet that
+    // follows the failed read must not be sent.
+    let sim = SimulatedPlc::start().await;
+    let addr = format!("{}", sim.address);
+    let mut client = EipClient::connect(&addr).await.expect("connect");
+    client.configure_batch_operations(BatchConfig {
+        max_operations_per_packet: 1,
+        continue_on_error: false,
+        optimize_packet_packing: false,
+        ..BatchConfig::default()
+    });
+
+    let result = client
+        .execute_batch(&[
+            BatchOperation::Read {
+                tag_name: "NO_SUCH_TAG".to_string(),
+            },
+            BatchOperation::Write {
+                tag_name: "DINT_TAG".to_string(),
+                value: PlcValue::Dint(4242),
+            },
+        ])
+        .await;
+
+    assert!(result.is_err(), "{result:?}");
+    assert_eq!(sim.write_count("DINT_TAG"), 0, "the write was not sent");
 }
 
 #[tokio::test]

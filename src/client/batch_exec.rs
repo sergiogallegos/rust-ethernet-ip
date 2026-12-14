@@ -6,7 +6,7 @@ use std::collections::HashMap;
 use tokio::time::Instant;
 
 /// Packed BOOL DWORDs already computed earlier in the same batch, keyed by
-/// array path and DWORD index. Later bit writes to the same DWORD build on
+/// array path (ASCII-lowercased: Logix names ignore case) and DWORD index. Later bit writes to the same DWORD build on
 /// this value instead of rereading the controller, whose copy does not yet
 /// hold the earlier writes of the batch.
 type PendingBoolDwords = HashMap<(String, u32), u32>;
@@ -15,6 +15,8 @@ type PendingBoolDwords = HashMap<(String, u32), u32>;
 /// (the array itself, one of its elements, or a structure that contains it),
 /// so a later bit write rereads the controller.
 fn forget_overlapping_dwords(pending_dwords: &mut PendingBoolDwords, tag_name: &str) {
+    let tag_name = tag_name.to_ascii_lowercase();
+    let tag_name = tag_name.as_str();
     let overlaps = |outer: &str, inner: &str| {
         inner == outer
             || inner
@@ -653,7 +655,7 @@ impl EipClient {
                     }
                     let dword_index = index / 32;
                     let bit_index = index % 32;
-                    let pending_key = (base_name.clone(), dword_index);
+                    let pending_key = (base_name.to_ascii_lowercase(), dword_index);
                     if let Some(mut dword) = pending_dwords.get(&pending_key).copied() {
                         if *bit_value {
                             dword |= 1u32 << bit_index;
@@ -1050,6 +1052,9 @@ mod tests {
                 (("Udt.Flags".to_string(), 1), 2),
             ]
             .into_iter()
+            .map(|((path, dword), value): ((String, u32), u32)| {
+                ((path.to_ascii_lowercase(), dword), value)
+            })
             .collect()
         };
         for (tag_name, kept) in [
@@ -1060,6 +1065,8 @@ mod tests {
             ("Bits[3]", 1),
             ("Udt", 1),
             ("Udt.Flags[40]", 1),
+            ("BITS[3]", 1),
+            ("udt", 1),
         ] {
             let mut dwords = pending();
             forget_overlapping_dwords(&mut dwords, tag_name);

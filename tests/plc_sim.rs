@@ -22,6 +22,7 @@ const CIP_REPLY_READ_TAG_FRAGMENTED: u8 = 0xD2;
 const CIP_REPLY_WRITE_TAG_FRAGMENTED: u8 = 0xD3;
 const CIP_REPLY_GET_ATTRIBUTE_LIST: u8 = 0x83;
 const CIP_REPLY_MULTIPLE_SERVICE_PACKET: u8 = 0x8A;
+const CIP_STATUS_EMBEDDED_SERVICE_ERROR: u8 = 0x1E;
 
 const CIP_STATUS_SUCCESS: u8 = 0x00;
 const CIP_STATUS_CONNECTION_FAILURE: u8 = 0x01;
@@ -1145,10 +1146,22 @@ fn build_multiple_service_response(
 
     // Reply format expected by client parser:
     // [0]=0x8A [1]=0x00 [2]=status [3]=add_status_size [4..5]=reply_count [offset_table] [replies...]
+    // Like a CompactLogix 5380 (firmware 36), the general status is 0x1E
+    // (embedded service error) when any embedded reply failed, and every
+    // embedded reply is still returned.
+    let general_status = if replies.iter().any(|reply| {
+        reply
+            .get(2)
+            .is_some_and(|status| *status != CIP_STATUS_SUCCESS)
+    }) {
+        CIP_STATUS_EMBEDDED_SERVICE_ERROR
+    } else {
+        CIP_STATUS_SUCCESS
+    };
     let mut response = vec![
         CIP_REPLY_MULTIPLE_SERVICE_PACKET,
         0x00,
-        CIP_STATUS_SUCCESS,
+        general_status,
         0x00,
     ];
     response.extend_from_slice(&(service_count as u16).to_le_bytes());

@@ -5,6 +5,17 @@ All notable changes to the rust-ethernet-ip project will be documented in this f
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [Unreleased]
+
+### Fixed
+
+- Fixed `execute_batch` failing every operation of a batch when only some of
+  them failed on a Logix controller. The controller answers such a Multiple
+  Service Packet with general status `0x1E` (embedded service error) and still
+  returns every embedded reply; the client treated `0x1E` as a failure of the
+  whole packet, so one unknown tag turned all results into errors. Each
+  operation now gets its own result, as the batch API documents.
+
 ## [1.2.1] - 2026-08-22
 
 ### Added

@@ -4,6 +4,9 @@ use crate::protocol::values;
 use crate::types::PlcValue;
 use tokio::time::Instant;
 
+/// Multiple Service Packet general status when an embedded service failed.
+const CIP_STATUS_EMBEDDED_SERVICE_ERROR: u8 = 0x1E;
+
 #[derive(Clone)]
 struct PreparedBatchOperation {
     operation: BatchOperation,
@@ -748,15 +751,12 @@ impl EipClient {
             num_replies
         );
 
-        if general_status != 0x00 {
+        // 0x1E (embedded service error) means at least one embedded service
+        // failed; Logix still returns every embedded reply, so each operation
+        // gets its own result below. Any other general status fails the packet.
+        if general_status != 0x00 && general_status != CIP_STATUS_EMBEDDED_SERVICE_ERROR {
             return Err(crate::error::EtherNetIpError::Protocol(
-                self.describe_multiple_service_error(
-                    general_status,
-                    &operations
-                        .iter()
-                        .map(|prepared| prepared.operation.clone())
-                        .collect::<Vec<_>>(),
-                ),
+                Self::describe_multiple_service_error(general_status),
             ));
         }
 

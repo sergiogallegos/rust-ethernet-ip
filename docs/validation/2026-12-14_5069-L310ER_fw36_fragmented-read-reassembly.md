@@ -48,10 +48,14 @@ were replaced by the type prefix.
 
 ## Anomalies and Interpretation
 
-- The CODEX-AZ brief assumed only the first fragment carries the type prefix.
-  The earlier 5069-L330ERM firmware-38 record captured only the offset-0
-  fragment, and its full-coverage pass checked lengths and member values that
-  did not land on a fragment boundary, so it did not exercise this case.
+- The CODEX-AZ brief assumed only the first fragment carries the type prefix;
+  its hardware evidence cites a capture of the offset-0 fragment only. The
+  5069-L330ERM firmware-38 release record reports two-fragment whole-UDT reads
+  as passing. This record does not establish why that run did not show the
+  corruption: the corrupted bytes keep the total length, and only the 4 bytes
+  at each fragment boundary change, so a check that does not compare those
+  bytes cannot see it. Re-running `examples/fragmented_read_check.rs` on that
+  controller would settle whether its firmware repeats the prefix.
 - The test simulator modelled the same assumption, so simulator tests passed.
   It now models the captured format, including the data-less `0x06` reply to a
   plain read of a large structure.

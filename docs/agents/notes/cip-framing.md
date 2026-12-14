@@ -59,5 +59,7 @@ Captured on a CompactLogix 5380 (5069-L310ER, firmware 36), route `[1,0]`:
 prefix on every later fragment, and advances the offset by data bytes. The
 earlier implementation assumed later fragments were raw data; it corrupted the
 4 data bytes at each fragment boundary while keeping the total length correct,
-which is why length-based and most member-based checks did not notice it. The
+so a check of length, or of members away from the boundaries, cannot detect it.
+If a firmware ever omits the repeated prefix, the prefix check fails the read
+closed rather than returning shifted data. The
 test simulator models this format; keep it in step with any new capture.

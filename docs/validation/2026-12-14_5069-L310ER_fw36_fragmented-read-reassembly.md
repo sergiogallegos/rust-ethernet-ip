@@ -1,4 +1,4 @@
-# 2026-12-14 Real-Hardware Validation — 5069-L310ER firmware 36: fragmented read reassembly
+# 2026-12-14 Real-Hardware Validation - 5069-L310ER firmware 36: fragmented read reassembly
 
 ## Target
 

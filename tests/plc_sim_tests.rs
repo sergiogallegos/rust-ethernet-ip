@@ -175,6 +175,37 @@ async fn simulated_plc_large_custom_string_round_trips_with_fragmentation() {
 }
 
 #[tokio::test]
+async fn simulated_plc_large_udt_read_reassembles_fragments_byte_exact() {
+    // Logix repeats the abbreviated type prefix in every Read Tag Fragmented reply
+    // and counts the request offset in data bytes (captured on a CompactLogix 5380).
+    // A 1308-byte structure spans three fragments; position-encoded bytes expose any
+    // duplicated prefix or skipped data at the 492-byte fragment boundaries.
+    let sim = SimulatedPlc::start().await;
+    let addr = format!("{}", sim.address);
+
+    let mut client = EipClient::connect(&addr).await.expect("connect");
+
+    let before = sim.send_rr_count();
+    let value = client.read_tag("LARGE_UDT").await.expect("read large UDT");
+    let round_trips = sim.send_rr_count() - before;
+
+    let PlcValue::Udt(udt) = value else {
+        panic!("expected a UDT value, got {value:?}");
+    };
+    let mut expected = 0xC1AFu16.to_le_bytes().to_vec();
+    expected.extend((0..1308usize).map(|index| (index % 251) as u8));
+    assert_eq!(udt.data.len(), expected.len(), "reassembled length");
+    let first_mismatch = udt
+        .data
+        .iter()
+        .zip(expected.iter())
+        .position(|(actual, wanted)| actual != wanted);
+    assert_eq!(first_mismatch, None, "reassembled bytes differ");
+    // One plain Read Tag answered 0x06 without data, then three fragments.
+    assert_eq!(round_trips, 4, "CIP round trips for one large UDT read");
+}
+
+#[tokio::test]
 async fn simulated_plc_batch_string_write_read_round_trip() {
     let sim = SimulatedPlc::start().await;
     let addr = format!("{}", sim.address);

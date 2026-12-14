@@ -1523,26 +1523,48 @@ impl EipClient {
         self.parse_cip_response(&cip_data)
     }
 
+    /// Reads a tag larger than one reply with Read Tag Fragmented (`0x52`).
+    ///
+    /// Every reply repeats the abbreviated type prefix (2 bytes, or 4 bytes for a
+    /// `0x02A0` structure with its handle) before its slice of data, and the request
+    /// offset counts data bytes only. The prefix is therefore kept once, checked to
+    /// be identical on every later fragment, and never counted in the offset.
+    /// Captured on a CompactLogix 5380: see `docs/agents/notes/cip-framing.md`.
     async fn read_tag_fragmented(&mut self, tag_name: &str) -> crate::error::Result<PlcValue> {
         let mut offset = 0u32;
         let mut reassembled = Vec::new();
+        let mut type_prefix: Option<Vec<u8>> = None;
 
         loop {
             let request = self.build_read_fragmented_request(tag_name, 1, offset)?;
             let response = self.send_cip_request(&request).await?;
             let cip_data = self.extract_unconnected_data_item(&response)?;
             let (status, fragment) = self.parse_read_fragmented_response(&cip_data)?;
+            let (prefix, data) = Self::split_fragment_type_prefix(fragment)?;
 
-            if fragment.is_empty() && status == CIP_STATUS_PARTIAL_TRANSFER {
+            match &type_prefix {
+                None => {
+                    reassembled.extend_from_slice(prefix);
+                    type_prefix = Some(prefix.to_vec());
+                }
+                Some(first) if first.as_slice() != prefix => {
+                    return Err(EtherNetIpError::Protocol(format!(
+                        "Read Tag Fragmented for '{tag_name}' changed type prefix at offset {offset}: {first:02X?} then {prefix:02X?}"
+                    )));
+                }
+                Some(_) => {}
+            }
+
+            if data.is_empty() && status == CIP_STATUS_PARTIAL_TRANSFER {
                 return Err(EtherNetIpError::Protocol(format!(
                     "Read Tag Fragmented for '{tag_name}' returned an empty partial fragment at offset {offset}"
                 )));
             }
 
             offset = offset
-                .checked_add(fragment.len() as u32)
+                .checked_add(data.len() as u32)
                 .ok_or_else(|| EtherNetIpError::Protocol("fragment offset overflow".to_string()))?;
-            reassembled.extend_from_slice(fragment);
+            reassembled.extend_from_slice(data);
 
             if status == CIP_STATUS_SUCCESS {
                 break;
@@ -1550,6 +1572,24 @@ impl EipClient {
         }
 
         self.decode_type_prefixed_value(&reassembled)
+    }
+
+    /// Splits one Read Tag Fragmented reply payload into its abbreviated type
+    /// prefix and its data bytes.
+    fn split_fragment_type_prefix(fragment: &[u8]) -> crate::error::Result<(&[u8], &[u8])> {
+        if fragment.len() < 2 {
+            return Err(EtherNetIpError::Protocol(
+                "Read Tag Fragmented reply too short for its type prefix".to_string(),
+            ));
+        }
+        let data_type = u16::from_le_bytes([fragment[0], fragment[1]]);
+        let prefix_len = if data_type == values::AB_UDT { 4 } else { 2 };
+        if fragment.len() < prefix_len {
+            return Err(EtherNetIpError::Protocol(
+                "Read Tag Fragmented reply too short for its structure handle".to_string(),
+            ));
+        }
+        Ok(fragment.split_at(prefix_len))
     }
 
     /// Reads a single bit from a tag (e.g. a DINT used as a status word).

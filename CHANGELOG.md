@@ -5,6 +5,21 @@ All notable changes to the rust-ethernet-ip project will be documented in this f
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [Unreleased]
+
+### Fixed
+
+- Fixed corrupted data from reads of tags larger than one reply (UDTs and
+  custom STRINGs over about 490 bytes). Logix repeats the abbreviated type
+  prefix in every Read Tag Fragmented (`0x52`) reply and counts the request
+  offset in data bytes; reassembly kept each later prefix and advanced the
+  offset past it, so the 4 data bytes at every fragment boundary were replaced
+  by the type prefix while the total length stayed correct. Reassembly now
+  strips the prefix from every fragment, requires it to be identical across
+  fragments, and advances the offset by data bytes only. The test simulator
+  now answers fragmented reads the way the hardware does, and a position-encoded
+  1,308-byte structure test pins the byte-exact result.
+
 ## [1.2.1] - 2026-08-22
 
 ### Added

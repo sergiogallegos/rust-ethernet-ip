@@ -48,7 +48,11 @@ const CIP_STANDARD_STRING_HANDLE: u16 = 0x0FCE;
 const CIP_LARGE_STRING_HANDLE: u16 = 0x3456;
 const CIP_STANDARD_STRING_DATA_LEN: usize = 82;
 const CIP_STANDARD_STRING_PAD_LEN: usize = 2;
-const CIP_FRAGMENT_READ_CHUNK: usize = 240;
+/// Largest data payload a Logix controller returns in one unconnected read reply.
+/// Measured on a CompactLogix 5380 (fw 36): a 128-element REAL array read answers
+/// 498 CIP bytes (4-byte reply header + 2-byte type + 492 data bytes) with `0x06`.
+const CIP_FRAGMENT_READ_CHUNK: usize = 492;
+const CIP_EXT_STATUS_OFFSET_OUT_OF_RANGE: u16 = 0x2105;
 
 #[derive(Clone, Debug)]
 enum TagValue {
@@ -68,6 +72,11 @@ enum TagValue {
         handle: u16,
         capacity: usize,
         value: String,
+    },
+    /// Opaque user-defined structure: abbreviated type `0x02A0` + `handle`, then `data`.
+    Structure {
+        handle: u16,
+        data: Vec<u8>,
     },
     Array(Vec<TagValue>),
 }
@@ -239,6 +248,15 @@ impl SimulatedPlc {
                 },
             ),
             (
+                // Three read fragments (492 + 492 + 324 data bytes), position-encoded so a
+                // misplaced or duplicated byte is visible.
+                "LARGE_UDT".to_string(),
+                TagValue::Structure {
+                    handle: LARGE_UDT_HANDLE,
+                    data: large_udt_bytes(),
+                },
+            ),
+            (
                 "BOOL_ARRAY".to_string(),
                 TagValue::Array(
                     (0..64)
@@ -292,6 +310,12 @@ impl SimulatedPlc {
     #[allow(dead_code)]
     pub fn write_count(&self, tag_name: &str) -> usize {
         self.behavior.write_count(tag_name)
+    }
+
+    /// Number of SendRRData requests received so far, i.e. CIP round trips.
+    #[allow(dead_code)]
+    pub fn send_rr_count(&self) -> usize {
+        self.behavior.send_rr_count.load(Ordering::SeqCst)
     }
 
     /// Replaces a tag with a DINT array while the simulator remains online.
@@ -952,28 +976,73 @@ fn build_read_fragmented_response(
     ]) as usize;
 
     let tags_guard = tags.lock().expect("tag lock");
-    let Some(TagValue::CustomString {
-        handle,
-        capacity,
-        value,
-    }) = tags_guard.get(&tag_name)
-    else {
+    let Some((prefix, data)) = tags_guard.get(&tag_name).and_then(structured_reply_parts) else {
         return build_cip_error_reply(CIP_REPLY_READ_TAG_FRAGMENTED, CIP_STATUS_PATH_SEGMENT_ERROR);
     };
-    let full = custom_string_type_prefixed(*handle, *capacity, value);
-    if byte_offset >= full.len() {
-        return build_cip_error_reply(CIP_REPLY_READ_TAG_FRAGMENTED, CIP_STATUS_PATH_SEGMENT_ERROR);
+    // Hardware (CompactLogix 5380 fw 36): the offset counts data bytes only, an offset
+    // equal to the data length answers the bare type prefix with success, and a larger
+    // offset is rejected with extended status 0x2105.
+    if byte_offset > data.len() {
+        return build_cip_extended_error_reply(
+            CIP_REPLY_READ_TAG_FRAGMENTED,
+            CIP_EXT_STATUS_OFFSET_OUT_OF_RANGE,
+        );
     }
 
-    let end = usize::min(byte_offset + CIP_FRAGMENT_READ_CHUNK, full.len());
-    let status = if end < full.len() {
+    let end = usize::min(byte_offset + CIP_FRAGMENT_READ_CHUNK, data.len());
+    let status = if end < data.len() {
         CIP_STATUS_PARTIAL_TRANSFER
     } else {
         CIP_STATUS_SUCCESS
     };
+    // Every fragment repeats the abbreviated type prefix before its data slice.
     let mut response = vec![CIP_REPLY_READ_TAG_FRAGMENTED, 0x00, status, 0x00];
-    response.extend_from_slice(&full[byte_offset..end]);
+    response.extend_from_slice(&prefix);
+    response.extend_from_slice(&data[byte_offset..end]);
     response
+}
+
+/// Splits a structured tag into its 4-byte abbreviated type prefix and its data bytes.
+fn structured_reply_parts(value: &TagValue) -> Option<(Vec<u8>, Vec<u8>)> {
+    match value {
+        TagValue::CustomString {
+            handle,
+            capacity,
+            value,
+        } => {
+            let full = custom_string_type_prefixed(*handle, *capacity, value);
+            Some((full[..4].to_vec(), full[4..].to_vec()))
+        }
+        TagValue::Structure { handle, data } => {
+            let mut prefix = CIP_TYPE_STRUCTURE.to_le_bytes().to_vec();
+            prefix.extend_from_slice(&handle.to_le_bytes());
+            Some((prefix, data.clone()))
+        }
+        _ => None,
+    }
+}
+
+/// Plain Read Tag reply for a structured tag. A structure larger than one reply is
+/// answered, as on hardware, with `0x06` and the bare type prefix: no data bytes.
+fn structured_read_response(prefix: &[u8], data: &[u8]) -> Vec<u8> {
+    if data.len() > CIP_FRAGMENT_READ_CHUNK {
+        let mut response = vec![CIP_REPLY_READ, 0x00, CIP_STATUS_PARTIAL_TRANSFER, 0x00];
+        response.extend_from_slice(prefix);
+        return response;
+    }
+    let mut response = vec![CIP_REPLY_READ, 0x00, 0x00, 0x00];
+    response.extend_from_slice(prefix);
+    response.extend_from_slice(data);
+    response
+}
+
+const LARGE_UDT_HANDLE: u16 = 0xC1AF;
+const LARGE_UDT_LEN: usize = 1308;
+
+fn large_udt_bytes() -> Vec<u8> {
+    (0..LARGE_UDT_LEN)
+        .map(|index| (index % 251) as u8)
+        .collect()
 }
 
 fn handle_write_fragmented(
@@ -1259,7 +1328,9 @@ fn build_value_response(
                     response
                 }
                 TagValue::Lreal(_) => build_array_value_response(&subset, CIP_TYPE_LREAL),
-                TagValue::String(_) | TagValue::CustomString { .. } => {
+                TagValue::String(_)
+                | TagValue::CustomString { .. }
+                | TagValue::Structure { .. } => {
                     // Simulator keeps string arrays simple: return first requested string.
                     build_value_response(subset[0].clone(), None, 1)
                 }
@@ -1341,21 +1412,10 @@ fn build_value_response(
             append_standard_string_payload(&v, &mut response);
             response
         }
-        TagValue::CustomString {
-            handle,
-            capacity,
-            value,
-        } => {
-            let full = custom_string_type_prefixed(handle, capacity, &value);
-            if full.len() > 500 {
-                let end = usize::min(CIP_FRAGMENT_READ_CHUNK, full.len());
-                let mut response = vec![CIP_REPLY_READ, 0x00, CIP_STATUS_PARTIAL_TRANSFER, 0x00];
-                response.extend_from_slice(&full[..end]);
-                response
-            } else {
-                let mut response = vec![CIP_REPLY_READ, 0x00, 0x00, 0x00];
-                response.extend_from_slice(&full);
-                response
+        structured @ (TagValue::CustomString { .. } | TagValue::Structure { .. }) => {
+            match structured_reply_parts(&structured) {
+                Some((prefix, data)) => structured_read_response(&prefix, &data),
+                None => build_cip_error_reply(CIP_REPLY_READ, CIP_STATUS_PATH_SEGMENT_ERROR),
             }
         }
     }
@@ -1396,7 +1456,9 @@ fn tag_data_type(value: &TagValue) -> u16 {
         TagValue::Ulint(_) => CIP_TYPE_ULINT,
         TagValue::Real(_) => CIP_TYPE_REAL,
         TagValue::Lreal(_) => CIP_TYPE_LREAL,
-        TagValue::String(_) | TagValue::CustomString { .. } => CIP_TYPE_STRUCTURE,
+        TagValue::String(_) | TagValue::CustomString { .. } | TagValue::Structure { .. } => {
+            CIP_TYPE_STRUCTURE
+        }
         TagValue::Array(items) => items.first().map(tag_data_type).unwrap_or(CIP_TYPE_DINT),
     }
 }

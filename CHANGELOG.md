@@ -5,6 +5,19 @@ All notable changes to the rust-ethernet-ip project will be documented in this f
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [Unreleased]
+
+### Fixed
+
+- Fixed `execute_batch` losing BOOL writes when several elements of a packed
+  `BOOL[]` that share one 32-bit word were written in the same batch. Each
+  write read the word from the controller before the batch ran, set its own
+  bit, and wrote the whole word back, so only the last write to each word
+  survived. Later writes to the same word now build on the value computed for
+  the earlier ones, which also spares their controller read. Writes to other
+  tags in between keep that value; a write that overlaps the array (the array
+  itself, one of its elements, or a structure that contains it) drops it.
+
 ## [1.2.1] - 2026-08-22
 
 ### Added

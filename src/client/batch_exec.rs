@@ -6,9 +6,10 @@ use std::collections::HashMap;
 use tokio::time::Instant;
 
 /// Packed BOOL DWORDs already computed earlier in the same batch, keyed by
-/// array path (ASCII-lowercased: Logix names ignore case) and DWORD index. Later bit writes to the same DWORD build on
-/// this value instead of rereading the controller, whose copy does not yet
-/// hold the earlier writes of the batch.
+/// array path (ASCII-lowercased: Logix names ignore case) and DWORD index.
+/// Later bit writes to the same DWORD build on this value instead of rereading
+/// the controller, whose copy does not yet hold the earlier writes of the
+/// batch.
 type PendingBoolDwords = HashMap<(String, u32), u32>;
 
 /// Drops pending DWORDs of any array that a write to `tag_name` may touch

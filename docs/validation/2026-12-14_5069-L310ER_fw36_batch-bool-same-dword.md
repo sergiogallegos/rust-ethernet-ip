@@ -1,4 +1,4 @@
-# 2026-12-14 Real-Hardware Validation — 5069-L310ER firmware 36: batch BOOL writes sharing a DWORD
+# 2026-12-14 Real-Hardware Validation - 5069-L310ER firmware 36: batch BOOL writes sharing a DWORD
 
 ## Target
 

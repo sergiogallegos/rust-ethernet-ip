@@ -129,7 +129,9 @@ pub struct BatchConfig {
     /// Whether to continue processing other operations if one fails
     ///
     /// If true, failed operations are reported but don't stop the batch.
-    /// If false, the first error stops the entire batch processing.
+    /// If false, the first error stops the entire batch processing:
+    /// `execute_batch` returns an error and no later packet is sent. Other
+    /// operations of the packet that held the failed one were already sent.
     pub continue_on_error: bool,
 
     /// Whether to optimize packet packing by grouping similar operations

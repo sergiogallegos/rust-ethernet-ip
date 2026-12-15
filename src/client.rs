@@ -1,5 +1,5 @@
 use crate::EtherNetIpStream;
-use crate::batch::{BatchConfig, BatchOperation};
+use crate::batch::BatchConfig;
 use crate::error::{EtherNetIpError, Result};
 use crate::protocol::cip::{
     CipRequest, CipResponse, MULTIPLE_SERVICE_PACKET, READ_TAG, SendDataRequest, WRITE_TAG,
@@ -4028,25 +4028,7 @@ impl EipClient {
         }
     }
 
-    fn describe_multiple_service_error(
-        &self,
-        general_status: u8,
-        operations: &[BatchOperation],
-    ) -> String {
-        if general_status == 0x1E
-            && operations.iter().any(|op| {
-                matches!(
-                    op,
-                    BatchOperation::Write {
-                        value: PlcValue::String(_),
-                        ..
-                    }
-                )
-            })
-        {
-            return "Multiple Service Response error: 0x1E (Embedded service error). A batched STRING write failed inside the controller; inspect the embedded reply for the rejected service and data-type details.".to_string();
-        }
-
+    fn describe_multiple_service_error(general_status: u8) -> String {
         format!("Multiple Service Response error: 0x{general_status:02X}")
     }
 

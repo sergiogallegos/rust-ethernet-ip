@@ -1,7 +1,10 @@
+#[cfg(feature = "config-file")]
 use crate::error::{EtherNetIpError, Result};
 use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
+#[cfg(feature = "config-file")]
 use std::fs;
+#[cfg(feature = "config-file")]
 use std::path::Path;
 use std::time::Duration;
 
@@ -329,6 +332,7 @@ impl Default for ProductionConfig {
 )]
 impl ProductionConfig {
     /// Load configuration from file
+    #[cfg(feature = "config-file")]
     pub fn from_file<P: AsRef<Path>>(path: P) -> Result<Self> {
         let content = fs::read_to_string(path)?;
         let config: ProductionConfig =
@@ -337,6 +341,7 @@ impl ProductionConfig {
     }
 
     /// Save configuration to file
+    #[cfg(feature = "config-file")]
     pub fn to_file<P: AsRef<Path>>(&self, path: P) -> Result<()> {
         let content =
             toml::to_string_pretty(self).map_err(|e| EtherNetIpError::Other(e.to_string()))?;

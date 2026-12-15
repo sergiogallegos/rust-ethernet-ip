@@ -164,6 +164,21 @@ rust-ethernet-ip = "1.2.1"
 tokio = { version = "1", features = ["full"] }
 ```
 
+The default features keep the full API. A library or application that only
+needs the client can leave out the application-level dependencies:
+
+```toml
+[dependencies]
+rust-ethernet-ip = { version = "1.2.1", default-features = false }
+```
+
+| Feature | Default | Provides | Pulls in |
+|---|---|---|---|
+| `tracing-init` | yes | `init_tracing`, `try_init_tracing` | `tracing-subscriber` |
+| `config-file` | yes | `ProductionConfig::from_file`, `ProductionConfig::to_file` | `toml` |
+| `build-info` | yes | `version::BUILD_DATE`, `GIT_HASH`, `GIT_COMMIT_DATE`, `GIT_BRANCH` (otherwise `"unknown"`) | `vergen` (runs the `git` CLI at build time) |
+| `ffi` | no | C exports for the C# and Python wrappers | `libc` |
+
 ### C#
 
 ```xml

@@ -52,7 +52,9 @@ mod tests {
     #[tokio::test]
     #[ignore] // Ignore by default - requires real PLC
     async fn test_single_tag_subscription() {
-        let _ = rust_ethernet_ip::try_init_tracing();
+        let _ = tracing_subscriber::fmt()
+            .with_env_filter(tracing_subscriber::EnvFilter::from_default_env())
+            .try_init();
 
         if should_skip_plc_tests() {
             tracing::debug!("Skipping test - SKIP_PLC_TESTS is set");

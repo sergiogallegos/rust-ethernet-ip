@@ -2,14 +2,65 @@ use crate::EipClient;
 use crate::error::{EtherNetIpError, Result};
 use crate::udt::UdtDefinition;
 use std::collections::HashMap;
-use std::sync::{LazyLock, RwLock};
+use std::sync::RwLock;
 use std::time::{Duration, Instant};
 use tracing;
 
-static TAG_NAME_RE: LazyLock<regex::Regex> = LazyLock::new(|| {
-    regex::Regex::new(r"^(?:Program:[A-Za-z_][A-Za-z0-9_]*\.)?[A-Za-z_][A-Za-z0-9_]*(?:\[\d+\])?(?:\.[A-Za-z_][A-Za-z0-9_]*(?:\[\d+\])?)*$")
-        .expect("tag name regex pattern is a valid literal")
-});
+/// Checks the tag name shape
+/// `[Program:IDENT.]IDENT[\[N\]](.IDENT[\[N\]])*`, where IDENT is an ASCII
+/// letter or `_` followed by ASCII letters, digits or `_`, and N is one or more
+/// ASCII digits.
+fn matches_tag_name_pattern(tag_name: &str) -> bool {
+    fn ident(bytes: &[u8], mut i: usize) -> Option<usize> {
+        match bytes.get(i) {
+            Some(b) if b.is_ascii_alphabetic() || *b == b'_' => i += 1,
+            _ => return None,
+        }
+        while matches!(bytes.get(i), Some(b) if b.is_ascii_alphanumeric() || *b == b'_') {
+            i += 1;
+        }
+        Some(i)
+    }
+
+    fn segment(bytes: &[u8], i: usize) -> Option<usize> {
+        let mut i = ident(bytes, i)?;
+        if bytes.get(i) == Some(&b'[') {
+            let start = i + 1;
+            i = start;
+            while matches!(bytes.get(i), Some(b) if b.is_ascii_digit()) {
+                i += 1;
+            }
+            if i == start || bytes.get(i) != Some(&b']') {
+                return None;
+            }
+            i += 1;
+        }
+        Some(i)
+    }
+
+    let bytes = tag_name.as_bytes();
+    let mut i = 0;
+    if let Some(rest) = bytes.strip_prefix(b"Program:") {
+        let program_start = bytes.len() - rest.len();
+        match ident(bytes, program_start) {
+            Some(end) if bytes.get(end) == Some(&b'.') => i = end + 1,
+            _ => return false,
+        }
+    }
+    let Some(mut i) = segment(bytes, i) else {
+        return false;
+    };
+    while i < bytes.len() {
+        if bytes[i] != b'.' {
+            return false;
+        }
+        match segment(bytes, i + 1) {
+            Some(end) => i = end,
+            None => return false,
+        }
+    }
+    true
+}
 
 /// Represents the scope of a tag in the PLC
 #[derive(Debug, Clone, PartialEq)]
@@ -364,7 +415,7 @@ impl TagManager {
         }
 
         // Check for valid characters: alphanumeric, dots, underscores
-        if !TAG_NAME_RE.is_match(tag_name) {
+        if !matches_tag_name_pattern(tag_name) {
             return false;
         }
 
@@ -694,6 +745,65 @@ impl Default for TagManager {
 mod tests {
     use super::*;
     use crate::udt::UdtMember;
+
+    /// The hand-written matcher must accept exactly what the former
+    /// `regex` pattern accepted, for ASCII input.
+    #[test]
+    fn tag_name_pattern_matches_the_former_regex() {
+        let re = regex::Regex::new(
+            r"^(?:Program:[A-Za-z_][A-Za-z0-9_]*\.)?[A-Za-z_][A-Za-z0-9_]*(?:\[\d+\])?(?:\.[A-Za-z_][A-Za-z0-9_]*(?:\[\d+\])?)*$",
+        )
+        .expect("valid pattern");
+        const ALPHABET: [char; 9] = ['a', 'Z', '_', '0', '9', '.', '[', ']', ':'];
+        let mut checked = 0usize;
+        for prefix in ["", "Program:", "Program", "program:"] {
+            let mut words = vec![String::new()];
+            for _ in 0..6 {
+                let mut next = Vec::with_capacity(words.len() * ALPHABET.len());
+                for word in &words {
+                    for c in ALPHABET {
+                        let mut w = word.clone();
+                        w.push(c);
+                        next.push(w);
+                    }
+                }
+                for word in &next {
+                    let name = format!("{prefix}{word}");
+                    assert_eq!(
+                        matches_tag_name_pattern(&name),
+                        re.is_match(&name),
+                        "disagreement on {name:?}"
+                    );
+                    checked += 1;
+                }
+                words = next;
+            }
+        }
+        assert!(checked > 2_000_000);
+        for name in [
+            "",
+            "Program:Main.Tag",
+            "Program:Main.Arr[10].Member[2].X",
+            "Program:.Tag",
+            "Program:Main",
+            "Tag[]",
+            "Tag[1][2]",
+            "Tag[1]x",
+            "Tag.",
+            ".Tag",
+            "Tag\n",
+        ] {
+            assert_eq!(
+                matches_tag_name_pattern(name),
+                re.is_match(name),
+                "{name:?}"
+            );
+        }
+        // The regex `\d` also accepted non-ASCII decimal digits; Logix indexes
+        // are ASCII, and the matcher now accepts only those.
+        assert!(re.is_match("Tag[\u{0663}]"));
+        assert!(!matches_tag_name_pattern("Tag[\u{0663}]"));
+    }
 
     #[test]
     #[expect(

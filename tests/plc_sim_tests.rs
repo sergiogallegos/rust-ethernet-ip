@@ -2,7 +2,7 @@ mod plc_sim;
 
 use plc_sim::{SimBehavior, SimulatedPlc};
 use rust_ethernet_ip::error::EtherNetIpError;
-use rust_ethernet_ip::{BatchError, EipClient, PlcValue};
+use rust_ethernet_ip::{BatchError, BatchOperation, EipClient, PlcValue};
 
 #[tokio::test]
 async fn simulated_plc_read_write_dint() {
@@ -531,6 +531,94 @@ async fn simulated_plc_read_array_range_real() {
             PlcValue::Real(10.5),
         ]
     );
+}
+
+#[tokio::test]
+async fn batch_bool_writes_to_the_same_dword_all_land() {
+    // BOOL_ARRAY[i] starts true when i % 3 == 0. Several bit writes in one batch
+    // that share a packed DWORD must all take effect, not only the last one.
+    let sim = SimulatedPlc::start().await;
+    let addr = format!("{}", sim.address);
+    let mut client = EipClient::connect(&addr).await.expect("connect");
+
+    let writes = [
+        (1, true),
+        (2, true),
+        (3, false),
+        (4, true),
+        (33, true),
+        (36, false),
+    ];
+    let mut operations: Vec<BatchOperation> = writes
+        .iter()
+        .map(|&(index, value)| BatchOperation::Write {
+            tag_name: format!("BOOL_ARRAY[{index}]"),
+            value: PlcValue::Bool(value),
+        })
+        .collect();
+    // An unrelated write in the middle must not make later bits forget earlier ones.
+    operations.insert(
+        2,
+        BatchOperation::Write {
+            tag_name: "DINT_TAG".to_string(),
+            value: PlcValue::Dint(7),
+        },
+    );
+    for result in client.execute_batch(&operations).await.expect("batch") {
+        assert!(result.result.is_ok(), "{result:?}");
+    }
+    // Kind probe plus one DWORD read per distinct DWORD (2), not one per bit;
+    // six writes, each carrying the cumulative DWORD.
+    assert_eq!(sim.read_count("BOOL_ARRAY"), 3);
+    assert_eq!(sim.write_count("BOOL_ARRAY"), 6);
+
+    for index in 0..40u32 {
+        let expected = writes
+            .iter()
+            .find(|&&(written, _)| written == index)
+            .map_or(index % 3 == 0, |&(_, value)| value);
+        assert_eq!(
+            client
+                .read_tag(&format!("BOOL_ARRAY[{index}]"))
+                .await
+                .expect("read back"),
+            PlcValue::Bool(expected),
+            "BOOL_ARRAY[{index}]"
+        );
+    }
+}
+
+#[tokio::test]
+async fn batch_bool_writes_to_one_dword_combine_across_name_spellings() {
+    // Logix names ignore case: BOOL_ARRAY and bool_array are one array, so
+    // these whole-DWORD writes must build on each other. Bits 1, 2 and 4 start
+    // false (BOOL_ARRAY[i] starts true when i % 3 == 0).
+    let sim = SimulatedPlc::start().await;
+    let addr = format!("{}", sim.address);
+    let mut client = EipClient::connect(&addr).await.expect("connect");
+
+    let operations: Vec<BatchOperation> = [("BOOL_ARRAY", 1), ("bool_array", 2), ("Bool_Array", 4)]
+        .iter()
+        .map(|(name, index)| BatchOperation::Write {
+            tag_name: format!("{name}[{index}]"),
+            value: PlcValue::Bool(true),
+        })
+        .collect();
+    for result in client.execute_batch(&operations).await.expect("batch") {
+        assert!(result.result.is_ok(), "{result:?}");
+    }
+
+    for index in 0..32u32 {
+        let expected = index % 3 == 0 || [1, 2, 4].contains(&index);
+        assert_eq!(
+            client
+                .read_tag(&format!("BOOL_ARRAY[{index}]"))
+                .await
+                .expect("read back"),
+            PlcValue::Bool(expected),
+            "BOOL_ARRAY[{index}]"
+        );
+    }
 }
 
 #[tokio::test]

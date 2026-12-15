@@ -5,6 +5,23 @@ All notable changes to the rust-ethernet-ip project will be documented in this f
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [Unreleased]
+
+### Fixed
+
+- Fixed `execute_batch` losing BOOL writes when several elements of a packed
+  `BOOL[]` that share one 32-bit word were written in the same batch. Each
+  write read the word from the controller before the batch ran, set its own
+  bit, and wrote the whole word back, so only the last write to each word
+  survived. Later writes to the same word now build on the value computed for
+  the earlier ones, which also spares their controller read. Array names are
+  compared without case, as Logix does. Writes to other tags in between keep
+  that value. A write that overlaps the array in the same batch (the array
+  itself, one of its elements, or a structure that contains it) cannot be
+  combined with it: later bit writes to that array start again from the
+  controller's value, so such a batch can still lose bits; write the
+  overlapping value in a separate call.
+
 ## [1.2.1] - 2026-08-22
 
 ### Added

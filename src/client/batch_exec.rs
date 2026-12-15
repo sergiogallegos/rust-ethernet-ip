@@ -2,7 +2,32 @@ use super::EipClient;
 use crate::batch::{BatchConfig, BatchError, BatchOperation, BatchResult};
 use crate::protocol::values;
 use crate::types::PlcValue;
+use std::collections::HashMap;
 use tokio::time::Instant;
+
+/// Packed BOOL DWORDs already computed earlier in the same batch, keyed by
+/// array path (ASCII-lowercased: Logix names ignore case) and DWORD index.
+/// Later bit writes to the same DWORD build on this value instead of rereading
+/// the controller, whose copy does not yet hold the earlier writes of the
+/// batch.
+type PendingBoolDwords = HashMap<(String, u32), u32>;
+
+/// Drops pending DWORDs of any array that a write to `tag_name` may touch
+/// (the array itself, one of its elements, or a structure that contains it),
+/// so a later bit write rereads the controller.
+fn forget_overlapping_dwords(pending_dwords: &mut PendingBoolDwords, tag_name: &str) {
+    let tag_name = tag_name.to_ascii_lowercase();
+    let tag_name = tag_name.as_str();
+    let overlaps = |outer: &str, inner: &str| {
+        inner == outer
+            || inner
+                .strip_prefix(outer)
+                .is_some_and(|rest| rest.starts_with('[') || rest.starts_with('.'))
+    };
+    pending_dwords.retain(|(array_path, _), _| {
+        !overlaps(array_path, tag_name) && !overlaps(tag_name, array_path)
+    });
+}
 
 #[derive(Clone)]
 struct PreparedBatchOperation {
@@ -388,9 +413,11 @@ impl EipClient {
         operations: &[BatchOperation],
     ) -> crate::error::Result<Vec<Vec<PreparedBatchOperation>>> {
         let mut prepared = Vec::with_capacity(operations.len());
+        let mut pending_dwords = PendingBoolDwords::new();
         for operation in operations {
-            let (service_request, array_classification) =
-                self.build_batch_service_request(operation).await?;
+            let (service_request, array_classification) = self
+                .build_batch_service_request(operation, &mut pending_dwords)
+                .await?;
             prepared.push(PreparedBatchOperation {
                 operation: operation.clone(),
                 service_request,
@@ -588,6 +615,7 @@ impl EipClient {
     async fn build_batch_service_request(
         &mut self,
         operation: &BatchOperation,
+        pending_dwords: &mut PendingBoolDwords,
     ) -> crate::error::Result<(Vec<u8>, Option<PreparedArrayClassification>)> {
         match operation {
             BatchOperation::Read { tag_name } => {
@@ -628,6 +656,23 @@ impl EipClient {
                     }
                     let dword_index = index / 32;
                     let bit_index = index % 32;
+                    let pending_key = (base_name.to_ascii_lowercase(), dword_index);
+                    if let Some(mut dword) = pending_dwords.get(&pending_key).copied() {
+                        if *bit_value {
+                            dword |= 1u32 << bit_index;
+                        } else {
+                            dword &= !(1u32 << bit_index);
+                        }
+                        pending_dwords.insert(pending_key, dword);
+                        let request = self.build_write_array_request_with_index(
+                            &base_name,
+                            dword_index,
+                            1,
+                            values::BOOL_ARRAY_DWORD,
+                            &dword.to_le_bytes(),
+                        )?;
+                        return Ok((request, Some(classification)));
+                    }
                     let response = self
                         .send_cip_request(&self.build_read_array_request(
                             &base_name,
@@ -673,6 +718,7 @@ impl EipClient {
                     } else {
                         dword &= !(1u32 << bit_index);
                     }
+                    pending_dwords.insert(pending_key, dword);
 
                     let request = self.build_write_array_request_with_index(
                         &base_name,
@@ -684,6 +730,7 @@ impl EipClient {
                     return Ok((request, Some(classification)));
                 }
 
+                forget_overlapping_dwords(pending_dwords, tag_name);
                 Ok((self.build_write_request(tag_name, value)?, None))
             }
         }
@@ -993,7 +1040,40 @@ impl EipClient {
 
 #[cfg(test)]
 mod tests {
-    use super::{EipClient, PreparedArrayClassification, PreparedBatchOperation};
+    use super::{
+        EipClient, PendingBoolDwords, PreparedArrayClassification, PreparedBatchOperation,
+        forget_overlapping_dwords,
+    };
+
+    #[test]
+    fn pending_dwords_are_forgotten_only_by_overlapping_writes() {
+        let pending = || -> PendingBoolDwords {
+            [
+                (("Bits".to_string(), 0), 1),
+                (("Udt.Flags".to_string(), 1), 2),
+            ]
+            .into_iter()
+            .map(|((path, dword), value): ((String, u32), u32)| {
+                ((path.to_ascii_lowercase(), dword), value)
+            })
+            .collect()
+        };
+        for (tag_name, kept) in [
+            ("Other", 2),
+            ("Bits2", 2),
+            ("Udt.FlagsX", 2),
+            ("Bits", 1),
+            ("Bits[3]", 1),
+            ("Udt", 1),
+            ("Udt.Flags[40]", 1),
+            ("BITS[3]", 1),
+            ("udt", 1),
+        ] {
+            let mut dwords = pending();
+            forget_overlapping_dwords(&mut dwords, tag_name);
+            assert_eq!(dwords.len(), kept, "write to {tag_name}");
+        }
+    }
     use crate::batch::{BatchConfig, BatchError, BatchOperation};
     use crate::types::PlcValue;
 

@@ -9,7 +9,9 @@ async fn is_plc_available(address: &str) -> bool {
 #[ignore]
 async fn test_tag_discovery() {
     let address = "127.0.0.1:44818";
-    let _ = rust_ethernet_ip::try_init_tracing();
+    let _ = tracing_subscriber::fmt()
+        .with_env_filter(tracing_subscriber::EnvFilter::from_default_env())
+        .try_init();
     if !is_plc_available(address).await {
         tracing::debug!(
             "Skipping test_tag_discovery: No PLC available at {}",

@@ -245,6 +245,7 @@ pub(crate) use client::RUNTIME;
 ///
 /// This function will panic if called more than once. Use `try_init_tracing()` for
 /// non-panicking initialization.
+#[cfg(feature = "tracing-init")]
 pub fn init_tracing() {
     use tracing_subscriber::EnvFilter;
     use tracing_subscriber::fmt;
@@ -263,6 +264,7 @@ pub fn init_tracing() {
 ///
 /// Returns `Ok(())` if initialization was successful, or an error if a subscriber
 /// was already set.
+#[cfg(feature = "tracing-init")]
 pub fn try_init_tracing() -> crate::error::Result<()> {
     use tracing_subscriber::EnvFilter;
     use tracing_subscriber::fmt;

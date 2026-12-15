@@ -84,11 +84,10 @@ bytes = "1.0"
 thiserror = "2.0"
 futures = { version = "0.3", default-features = false }
 tracing = "0.1"
-tracing-subscriber = { version = "0.3", features = ["env-filter", "fmt"] }
+tracing-subscriber = { version = "0.3", features = ["env-filter", "fmt"], optional = true }
 serde = { version = "1.0", features = ["derive"] }
 serde_json = "1.0"
-toml = "0.8"
-regex = "1.0"
+toml = { version = "0.8", optional = true }
 rust-ethernet-ip-tag-path = { path = "crates/tag-path", version = "1.2.1" }
 rust-ethernet-ip-types = { path = "crates/types", version = "1.2.1" }
 rust-ethernet-ip-protocol = { path = "crates/protocol", version = "1.2.1" }
@@ -98,10 +97,23 @@ rust-ethernet-ip-udt = { path = "crates/udt", version = "1.2.1" }
 tokio-test = "0.4"
 futures-util = "0.3"
 criterion = "0.5"
+regex = "1.0"
+tracing-subscriber = { version = "0.3", features = ["env-filter", "fmt"] }
 
 [features]
-default = []
+# The default features keep the 1.x API whole. A library or application that
+# only needs the client can set `default-features = false` to leave out
+# `tracing-subscriber`, `toml` and the build-time git metadata.
+default = ["tracing-init", "config-file", "build-info"]
 ffi = ["dep:libc"]  # Enable C FFI exports
+# `init_tracing` and `try_init_tracing` (installs a `tracing-subscriber`).
+tracing-init = ["dep:tracing-subscriber"]
+# `ProductionConfig::from_file` and `ProductionConfig::to_file` (TOML).
+config-file = ["dep:toml"]
+# Build date and git metadata in `version::BUILD_DATE`, `GIT_HASH`,
+# `GIT_COMMIT_DATE` and `GIT_BRANCH`, read through the `git` CLI at build
+# time. Without it they are "unknown".
+build-info = ["dep:vergen"]
 
 [build-dependencies]
-vergen = { version = "8.3", features = ["build", "git", "gitcl"] }
+vergen = { version = "8.3", features = ["build", "git", "gitcl"], optional = true }

@@ -735,6 +735,402 @@ async fn batch_string_write_failure_in_a_0x1e_packet_is_isolated_with_continue_o
 }
 
 #[tokio::test]
+async fn batch_bool_writes_to_the_same_dword_all_land() {
+    // BOOL_ARRAY[i] starts true when i % 3 == 0. Several bit writes in one batch
+    // that share a packed DWORD must all take effect, not only the last one.
+    let sim = SimulatedPlc::start().await;
+    let addr = format!("{}", sim.address);
+    let mut client = EipClient::connect(&addr).await.expect("connect");
+
+    let writes = [
+        (1, true),
+        (2, true),
+        (3, false),
+        (4, true),
+        (33, true),
+        (36, false),
+    ];
+    let mut operations: Vec<BatchOperation> = writes
+        .iter()
+        .map(|&(index, value)| BatchOperation::Write {
+            tag_name: format!("BOOL_ARRAY[{index}]"),
+            value: PlcValue::Bool(value),
+        })
+        .collect();
+    // An unrelated write in the middle must not make later bits forget earlier ones.
+    operations.insert(
+        2,
+        BatchOperation::Write {
+            tag_name: "DINT_TAG".to_string(),
+            value: PlcValue::Dint(7),
+        },
+    );
+    for result in client.execute_batch(&operations).await.expect("batch") {
+        assert!(result.result.is_ok(), "{result:?}");
+    }
+    // Kind probe plus one DWORD read per distinct DWORD (2), not one per bit;
+    // six writes, each carrying the cumulative DWORD.
+    assert_eq!(sim.read_count("BOOL_ARRAY"), 3);
+    assert_eq!(sim.write_count("BOOL_ARRAY"), 6);
+
+    for index in 0..40u32 {
+        let expected = writes
+            .iter()
+            .find(|&&(written, _)| written == index)
+            .map_or(index % 3 == 0, |&(_, value)| value);
+        assert_eq!(
+            client
+                .read_tag(&format!("BOOL_ARRAY[{index}]"))
+                .await
+                .expect("read back"),
+            PlcValue::Bool(expected),
+            "BOOL_ARRAY[{index}]"
+        );
+    }
+}
+
+#[tokio::test]
+async fn batch_bool_writes_to_one_dword_combine_across_name_spellings() {
+    // Logix names ignore case: BOOL_ARRAY and bool_array are one array, so
+    // these whole-DWORD writes must build on each other. Bits 1, 2 and 4 start
+    // false (BOOL_ARRAY[i] starts true when i % 3 == 0).
+    let sim = SimulatedPlc::start().await;
+    let addr = format!("{}", sim.address);
+    let mut client = EipClient::connect(&addr).await.expect("connect");
+
+    let operations: Vec<BatchOperation> = [("BOOL_ARRAY", 1), ("bool_array", 2), ("Bool_Array", 4)]
+        .iter()
+        .map(|(name, index)| BatchOperation::Write {
+            tag_name: format!("{name}[{index}]"),
+            value: PlcValue::Bool(true),
+        })
+        .collect();
+    for result in client.execute_batch(&operations).await.expect("batch") {
+        assert!(result.result.is_ok(), "{result:?}");
+    }
+
+    for index in 0..32u32 {
+        let expected = index % 3 == 0 || [1, 2, 4].contains(&index);
+        assert_eq!(
+            client
+                .read_tag(&format!("BOOL_ARRAY[{index}]"))
+                .await
+                .expect("read back"),
+            PlcValue::Bool(expected),
+            "BOOL_ARRAY[{index}]"
+        );
+    }
+}
+
+/// Runs one batch that sets packed BOOL bits to true, with the simulator
+/// rejecting the writes of the `rejected` names (positions in `names`), and
+/// checks every result against the bits read back afterwards. `names` are the
+/// element paths of BOOL_ARRAY; every bit starts false.
+///
+/// Holds whatever general status the controller gives a packet with a failed
+/// service: with continue_on_error off, a `0x1E` reply may stop the batch, and
+/// then no rejected bit may be set either.
+async fn check_bool_batch_with_rejections(
+    names: &[&str],
+    rejected: &[usize],
+    extra: &[(usize, BatchOperation)],
+) {
+    for (max_operations_per_packet, optimize_packet_packing, continue_on_error) in BOOL_BATCH_MODES
+    {
+        let mode = format!(
+            "max_ops={max_operations_per_packet} optimize={optimize_packet_packing} \
+             continue={continue_on_error}"
+        );
+        let sim = SimulatedPlc::start_with_behavior(SimBehavior {
+            fail_write_once_on_counts: rejected
+                .iter()
+                .map(|position| ("BOOL_ARRAY".to_string(), position + 1))
+                .collect(),
+            ..SimBehavior::default()
+        })
+        .await;
+        let mut client = EipClient::connect(&format!("{}", sim.address))
+            .await
+            .expect("connect");
+        client.configure_batch_operations(BatchConfig {
+            max_operations_per_packet,
+            continue_on_error,
+            optimize_packet_packing,
+            ..BatchConfig::default()
+        });
+        for name in names {
+            assert_eq!(
+                client.read_tag(name).await.expect("start value"),
+                PlcValue::Bool(false),
+                "{name} starts false"
+            );
+        }
+
+        let mut operations: Vec<BatchOperation> = names
+            .iter()
+            .map(|name| BatchOperation::Write {
+                tag_name: (*name).to_string(),
+                value: PlcValue::Bool(true),
+            })
+            .collect();
+        for (position, operation) in extra {
+            operations.insert(*position, operation.clone());
+        }
+        let outcome = client.execute_batch(&operations).await;
+
+        let mut read_back = Vec::new();
+        for name in names {
+            read_back.push(client.read_tag(name).await.expect("read back") == PlcValue::Bool(true));
+        }
+        for position in rejected {
+            assert!(
+                !read_back[*position],
+                "rejected bit {position} stays false, {mode}"
+            );
+        }
+        match outcome {
+            Ok(results) => {
+                assert_eq!(results.len(), operations.len(), "{mode}");
+                let accepted: Vec<bool> = results
+                    .iter()
+                    .filter(|result| {
+                        matches!(
+                            &result.operation,
+                            BatchOperation::Write {
+                                value: PlcValue::Bool(_),
+                                ..
+                            }
+                        )
+                    })
+                    .map(|result| result.result.is_ok())
+                    .collect();
+                let expected: Vec<bool> = (0..names.len())
+                    .map(|position| !rejected.contains(&position))
+                    .collect();
+                assert_eq!(accepted, expected, "{mode}");
+                assert_eq!(read_back, accepted, "results match the controller, {mode}");
+            }
+            Err(error) => assert!(
+                !continue_on_error,
+                "only a batch without continue_on_error may stop: {error}, {mode}"
+            ),
+        }
+    }
+}
+
+/// Every packing mode the batch can use for the same operations:
+/// (max_operations_per_packet, optimize_packet_packing, continue_on_error).
+const BOOL_BATCH_MODES: [(usize, bool, bool); 8] = [
+    (1, false, true),
+    (2, false, true),
+    (1, true, true),
+    (2, true, true),
+    (1, false, false),
+    (2, false, false),
+    (1, true, false),
+    (2, true, false),
+];
+
+#[tokio::test]
+async fn rejected_bool_write_is_not_replayed_by_a_later_write_to_the_same_dword() {
+    check_bool_batch_with_rejections(&["BOOL_ARRAY[1]", "BOOL_ARRAY[2]"], &[0], &[]).await;
+}
+
+#[tokio::test]
+async fn bool_write_after_an_accepted_one_can_be_rejected_alone() {
+    check_bool_batch_with_rejections(&["BOOL_ARRAY[1]", "BOOL_ARRAY[2]"], &[1], &[]).await;
+}
+
+#[tokio::test]
+async fn rejected_middle_bool_write_is_not_replayed_by_the_next() {
+    check_bool_batch_with_rejections(
+        &["BOOL_ARRAY[1]", "BOOL_ARRAY[2]", "BOOL_ARRAY[4]"],
+        &[1],
+        &[],
+    )
+    .await;
+}
+
+#[tokio::test]
+async fn rejected_bool_write_is_not_replayed_across_name_spellings() {
+    check_bool_batch_with_rejections(
+        &["bool_array[1]", "BOOL_ARRAY[2]", "Bool_Array[4]"],
+        &[0],
+        &[],
+    )
+    .await;
+}
+
+#[tokio::test]
+async fn rejected_bool_write_is_not_replayed_across_other_operations() {
+    // An unrelated write and a read of the same DWORD between the two bit
+    // writes.
+    check_bool_batch_with_rejections(
+        &["BOOL_ARRAY[1]", "BOOL_ARRAY[2]"],
+        &[0],
+        &[
+            (
+                1,
+                BatchOperation::Write {
+                    tag_name: "DINT_TAG".to_string(),
+                    value: PlcValue::Dint(7),
+                },
+            ),
+            (
+                2,
+                BatchOperation::Read {
+                    tag_name: "BOOL_ARRAY[1]".to_string(),
+                },
+            ),
+        ],
+    )
+    .await;
+}
+
+#[tokio::test]
+async fn unsent_dependent_bool_write_keeps_its_own_error_when_its_packet_fails() {
+    // The second write depends on the rejected first one; its reread fails,
+    // so it is never sent. Whether or not it would have shared a packet with
+    // the DINT write, whose packet fails as a whole, it reports its own
+    // reread failure, not the packet's error.
+    let mut unsent_errors = Vec::new();
+    for max_operations_per_packet in [1, 2] {
+        let sim = SimulatedPlc::start_with_behavior(SimBehavior {
+            fail_write_once_on_counts: vec![("BOOL_ARRAY".to_string(), 1)],
+            fail_read_once_on_counts: vec![("BOOL_ARRAY".to_string(), 3)],
+            msp_general_status: Some(0x08),
+            ..SimBehavior::default()
+        })
+        .await;
+        let mut client = EipClient::connect(&format!("{}", sim.address))
+            .await
+            .expect("connect");
+        client.configure_batch_operations(BatchConfig {
+            max_operations_per_packet,
+            continue_on_error: true,
+            optimize_packet_packing: false,
+            ..BatchConfig::default()
+        });
+
+        let results = client
+            .execute_batch(&[
+                BatchOperation::Write {
+                    tag_name: "BOOL_ARRAY[1]".to_string(),
+                    value: PlcValue::Bool(true),
+                },
+                BatchOperation::Write {
+                    tag_name: "BOOL_ARRAY[2]".to_string(),
+                    value: PlcValue::Bool(true),
+                },
+                BatchOperation::Write {
+                    tag_name: "DINT_TAG".to_string(),
+                    value: PlcValue::Dint(7),
+                },
+            ])
+            .await
+            .expect("batch");
+
+        let mode = format!("max_ops={max_operations_per_packet}");
+        assert_eq!(
+            sim.write_count("BOOL_ARRAY"),
+            1,
+            "one BOOL write sent, {mode}"
+        );
+        assert_eq!(sim.write_count("DINT_TAG"), 1, "{mode}");
+        assert!(
+            matches!(results[0].result, Err(BatchError::NetworkError(_))),
+            "{:?}, {mode}",
+            results[0].result
+        );
+        match &results[1].result {
+            Err(BatchError::Other(message)) => unsent_errors.push(message.clone()),
+            other => panic!("unsent write: {other:?}, {mode}"),
+        }
+        assert!(
+            matches!(results[2].result, Err(BatchError::NetworkError(_))),
+            "{:?}, {mode}",
+            results[2].result
+        );
+    }
+    assert_eq!(
+        unsent_errors[0], unsent_errors[1],
+        "same error at both limits"
+    );
+}
+
+#[tokio::test]
+async fn dependent_bool_write_is_not_sent_when_its_reread_fails() {
+    // The first write is rejected, so the second must reread the DWORD when
+    // it is sent; that read fails too. The second write is never sent.
+    for continue_on_error in [true, false] {
+        for max_operations_per_packet in [1, 2] {
+            // Reads of BOOL_ARRAY: the kind probe, the DWORD read that
+            // prepares the first write, then the reread of the second.
+            let sim = SimulatedPlc::start_with_behavior(SimBehavior {
+                fail_write_once_on_counts: vec![("BOOL_ARRAY".to_string(), 1)],
+                fail_read_once_on_counts: vec![("BOOL_ARRAY".to_string(), 3)],
+                ..SimBehavior::default()
+            })
+            .await;
+            let mut client = EipClient::connect(&format!("{}", sim.address))
+                .await
+                .expect("connect");
+            client.configure_batch_operations(BatchConfig {
+                max_operations_per_packet,
+                continue_on_error,
+                optimize_packet_packing: false,
+                ..BatchConfig::default()
+            });
+
+            let outcome = client
+                .execute_batch(&[
+                    BatchOperation::Write {
+                        tag_name: "BOOL_ARRAY[1]".to_string(),
+                        value: PlcValue::Bool(true),
+                    },
+                    BatchOperation::Write {
+                        tag_name: "BOOL_ARRAY[2]".to_string(),
+                        value: PlcValue::Bool(true),
+                    },
+                ])
+                .await;
+
+            let mode = format!("max_ops={max_operations_per_packet} continue={continue_on_error}");
+            // A controller that answers the rejection with 0x1E stops a batch
+            // without continue_on_error before the reread.
+            let reads = sim.read_count("BOOL_ARRAY");
+            if continue_on_error {
+                assert_eq!(reads, 3, "{mode}");
+            } else {
+                assert!(matches!(reads, 2 | 3), "{reads} reads, {mode}");
+            }
+            assert_eq!(
+                sim.write_count("BOOL_ARRAY"),
+                1,
+                "only the first write was sent, {mode}"
+            );
+            match outcome {
+                Ok(results) => {
+                    assert!(continue_on_error, "{mode}");
+                    assert!(results[0].result.is_err(), "{mode}");
+                    assert!(results[1].result.is_err(), "{mode}");
+                }
+                Err(_) => assert!(!continue_on_error, "{mode}"),
+            }
+            for name in ["BOOL_ARRAY[1]", "BOOL_ARRAY[2]"] {
+                // When the batch stopped before the reread, the injected read
+                // failure lands on this first readback: read again.
+                let value = match client.read_tag(name).await {
+                    Ok(value) => value,
+                    Err(_) => client.read_tag(name).await.expect("read back"),
+                };
+                assert_eq!(value, PlcValue::Bool(false), "{name}, {mode}");
+            }
+        }
+    }
+}
+
+#[tokio::test]
 async fn simulated_plc_get_tag_attributes_known_tag() {
     let sim = SimulatedPlc::start().await;
     let addr = format!("{}", sim.address);

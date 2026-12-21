@@ -866,6 +866,11 @@ impl EipClient {
     /// applied to the value the controller confirmed earlier in the batch, or
     /// to a fresh controller read when there is none. Returns, for each
     /// operation, the error that keeps it from being sent.
+    ///
+    /// The fresh read has no schema-drift recovery: if the array stopped being
+    /// a packed BOOL array during the batch, the write fails with the read
+    /// error instead of being rebuilt as an ordinary element write. It is
+    /// never sent with a DWORD the controller did not confirm.
     async fn finalize_dependent_bool_writes(
         &mut self,
         group: &mut [PreparedBatchOperation],

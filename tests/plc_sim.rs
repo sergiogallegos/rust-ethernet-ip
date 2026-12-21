@@ -22,6 +22,7 @@ const CIP_REPLY_READ_TAG_FRAGMENTED: u8 = 0xD2;
 const CIP_REPLY_WRITE_TAG_FRAGMENTED: u8 = 0xD3;
 const CIP_REPLY_GET_ATTRIBUTE_LIST: u8 = 0x83;
 const CIP_REPLY_MULTIPLE_SERVICE_PACKET: u8 = 0x8A;
+const CIP_STATUS_EMBEDDED_SERVICE_ERROR: u8 = 0x1E;
 
 const CIP_STATUS_SUCCESS: u8 = 0x00;
 const CIP_STATUS_CONNECTION_FAILURE: u8 = 0x01;
@@ -102,12 +103,34 @@ pub struct SimBehavior {
     pub count_reads_as_dint_tags: Vec<String>,
     /// Tags that should fail WRITE requests with CIP status 0x04.
     pub fail_write_tags: Vec<String>,
+    /// Tags that should fail WRITE requests with CIP status 0x04 on specific
+    /// per-tag write counts, before changing the tag.
+    pub fail_write_once_on_counts: Vec<(String, usize)>,
     /// When true, every Get Attribute List (Service 0x03) request fails with
     /// CIP status 0x04, regardless of tag. Reproduces the real-hardware
     /// behavior observed on a ControlLogix 1756-L75 through a 1756-EN2T
     /// route (CODEX-BJ), where the per-tag symbolic request was rejected
     /// universally while plain reads and bulk discovery both succeeded.
     pub reject_get_attribute_list: bool,
+    /// Forces the general status of every Multiple Service Packet reply.
+    /// `Some(0x00)` keeps success even when an embedded service failed, as
+    /// some controllers answer; any other value replaces the 0x1E/0x00 a
+    /// CompactLogix 5380 returns. The embedded replies are still sent.
+    pub msp_general_status: Option<u8>,
+    /// Makes every Read Tag Fragmented reply after the first one malformed.
+    pub later_fragment_fault: Option<LaterFragmentFault>,
+}
+
+/// A malformed Read Tag Fragmented reply at a non-zero offset.
+#[derive(Clone, Copy, Debug)]
+#[allow(dead_code)]
+pub enum LaterFragmentFault {
+    /// The structure handle differs from the first fragment's.
+    ChangedPrefix,
+    /// The type prefix is missing: the data follows the reply header directly.
+    MissingPrefix,
+    /// Partial transfer (0x06) with the type prefix and no data.
+    EmptyPartial,
 }
 
 struct SimRuntimeBehavior {
@@ -194,11 +217,16 @@ impl SimRuntimeBehavior {
             .any(|configured| configured == tag_name)
     }
 
-    fn should_fail_write(&self, tag_name: &str) -> bool {
+    fn should_fail_write(&self, tag_name: &str, write_count: usize) -> bool {
         self.config
             .fail_write_tags
             .iter()
             .any(|configured| configured == tag_name)
+            || self
+                .config
+                .fail_write_once_on_counts
+                .iter()
+                .any(|(configured, count)| configured == tag_name && *count == write_count)
     }
 }
 
@@ -531,6 +559,7 @@ fn build_get_attribute_list_response(
             );
         }
     };
+    let tag_name = canonical_tag_name(tags, tag_name);
 
     let path_words = cip_request[1] as usize;
     let attrs_start = 2 + path_words * 2;
@@ -595,6 +624,7 @@ fn build_read_response_from_cip_request(
 ) -> Vec<u8> {
     let (tag_name, element_index) =
         parse_tag_and_path(cip_request).unwrap_or(("DINT_TAG".to_string(), None));
+    let tag_name = canonical_tag_name(tags, tag_name);
     let read_count = behavior.record_read(&tag_name);
 
     if let Some(status) = behavior.read_failure_status(&tag_name, read_count) {
@@ -668,10 +698,11 @@ fn handle_write_cip_request(
         Some(value) => value,
         None => return build_cip_error_reply(CIP_REPLY_WRITE, CIP_STATUS_PATH_SEGMENT_ERROR),
     };
+    let tag_name = canonical_tag_name(tags, tag_name);
 
-    behavior.record_write(&tag_name);
+    let write_count = behavior.record_write(&tag_name);
 
-    if behavior.should_fail_write(&tag_name) {
+    if behavior.should_fail_write(&tag_name, write_count) {
         return build_cip_error_reply(CIP_REPLY_WRITE, CIP_STATUS_PATH_SEGMENT_ERROR);
     }
 
@@ -958,6 +989,7 @@ fn build_read_fragmented_response(
             );
         }
     };
+    let tag_name = canonical_tag_name(tags, tag_name);
     let read_count = behavior.record_read(&tag_name);
     if let Some(status) = behavior.read_failure_status(&tag_name, read_count) {
         return build_cip_error_reply(CIP_REPLY_READ_TAG_FRAGMENTED, status);
@@ -995,6 +1027,27 @@ fn build_read_fragmented_response(
     } else {
         CIP_STATUS_SUCCESS
     };
+    if let Some(fault) = behavior.config.later_fragment_fault
+        && byte_offset > 0
+    {
+        let mut response = vec![CIP_REPLY_READ_TAG_FRAGMENTED, 0x00, status, 0x00];
+        match fault {
+            LaterFragmentFault::ChangedPrefix => {
+                let mut changed = prefix.clone();
+                changed[2] ^= 0xFF;
+                response.extend_from_slice(&changed);
+                response.extend_from_slice(&data[byte_offset..end]);
+            }
+            LaterFragmentFault::MissingPrefix => {
+                response.extend_from_slice(&data[byte_offset..end]);
+            }
+            LaterFragmentFault::EmptyPartial => {
+                response[2] = CIP_STATUS_PARTIAL_TRANSFER;
+                response.extend_from_slice(&prefix);
+            }
+        }
+        return response;
+    }
     // Every fragment repeats the abbreviated type prefix before its data slice.
     let mut response = vec![CIP_REPLY_READ_TAG_FRAGMENTED, 0x00, status, 0x00];
     response.extend_from_slice(&prefix);
@@ -1060,10 +1113,11 @@ fn handle_write_fragmented(
             );
         }
     };
+    let tag_name = canonical_tag_name(tags, tag_name);
 
-    behavior.record_write(&tag_name);
+    let write_count = behavior.record_write(&tag_name);
 
-    if behavior.should_fail_write(&tag_name) {
+    if behavior.should_fail_write(&tag_name, write_count) {
         return build_cip_error_reply(
             CIP_REPLY_WRITE_TAG_FRAGMENTED,
             CIP_STATUS_PATH_SEGMENT_ERROR,
@@ -1214,10 +1268,24 @@ fn build_multiple_service_response(
 
     // Reply format expected by client parser:
     // [0]=0x8A [1]=0x00 [2]=status [3]=add_status_size [4..5]=reply_count [offset_table] [replies...]
+    // Like a CompactLogix 5380 (firmware 36), the general status is 0x1E
+    // (embedded service error) when any embedded reply failed, and every
+    // embedded reply is still returned.
+    let general_status = if let Some(status) = behavior.config.msp_general_status {
+        status
+    } else if replies.iter().any(|reply| {
+        reply
+            .get(2)
+            .is_some_and(|status| *status != CIP_STATUS_SUCCESS)
+    }) {
+        CIP_STATUS_EMBEDDED_SERVICE_ERROR
+    } else {
+        CIP_STATUS_SUCCESS
+    };
     let mut response = vec![
         CIP_REPLY_MULTIPLE_SERVICE_PACKET,
         0x00,
-        CIP_STATUS_SUCCESS,
+        general_status,
         0x00,
     ];
     response.extend_from_slice(&(service_count as u16).to_le_bytes());
@@ -1509,6 +1577,18 @@ fn write_bool_array_dword(items: &mut [TagValue], dword_index: usize, dword: u32
         }
     }
     true
+}
+
+/// Logix tag names ignore case: resolves a requested name to the stored one.
+fn canonical_tag_name(tags: &Arc<Mutex<HashMap<String, TagValue>>>, name: String) -> String {
+    let tags = tags.lock().expect("tag lock");
+    if tags.contains_key(&name) {
+        return name;
+    }
+    tags.keys()
+        .find(|key| key.eq_ignore_ascii_case(&name))
+        .cloned()
+        .unwrap_or(name)
 }
 
 fn parse_tag_and_path(cip_request: &[u8]) -> Option<(String, Option<usize>)> {

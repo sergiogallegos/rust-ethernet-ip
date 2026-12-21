@@ -9,6 +9,33 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- Fixed `execute_batch` failing every operation of a batch when only some of
+  them failed on a Logix controller. The controller answers such a Multiple
+  Service Packet with general status `0x1E` (embedded service error) and still
+  returns every embedded reply; the client treated `0x1E` as a failure of the
+  whole packet, so one unknown tag turned all results into errors. Each
+  operation now gets its own result, as the batch API documents, when
+  `BatchConfig::continue_on_error` is `true` (the default). With it set to
+  `false`, a `0x1E` reply still fails the packet and stops the batch, as
+  before. Replies with general status `0x00` are handled as before.
+
+- Fixed `execute_batch` losing BOOL writes when several elements of a packed
+  `BOOL[]` that share one 32-bit word were written in the same batch. Each
+  write read the word from the controller before the batch ran, set its own
+  bit, and wrote the whole word back, so only the last write to each word
+  survived. A write whose word an earlier write of the batch may change (a
+  bit write to the same word, or a write to the array, one of its elements,
+  or a structure that contains it) is now sent in a later packet than that
+  write, and its word is built when it is sent: from the value the controller
+  accepted, or from a fresh controller read when the earlier write failed. A
+  bit the controller rejected is never written by a later operation, and each
+  operation keeps its own result. Array names are compared without case, as
+  Logix does. A batch that sets k bits of one word costs one controller read
+  and k packets. The fresh read happens when the dependent write is sent, so
+  it can fail after earlier writes of the batch have already reached the
+  controller; the dependent write is then not sent, and it reports that read
+  failure as its own result even when the packet it would have shared fails.
+
 - Fixed corrupted data from reads of tags larger than one reply (UDTs and
   custom STRINGs over about 490 bytes). Logix repeats the abbreviated type
   prefix in every Read Tag Fragmented (`0x52`) reply and counts the request

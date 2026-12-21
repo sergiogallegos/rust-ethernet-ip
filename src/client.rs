@@ -5293,6 +5293,52 @@ mod discovery_tests {
 }
 
 #[cfg(test)]
+mod fragment_prefix_tests {
+    use super::*;
+
+    #[test]
+    fn atomic_fragment_has_a_two_byte_prefix() {
+        let fragment = [0xCA, 0x00, 1, 2, 3, 4];
+        let (prefix, data) = EipClient::split_fragment_type_prefix(&fragment).expect("split");
+        assert_eq!(prefix, &[0xCA, 0x00]);
+        assert_eq!(data, &[1, 2, 3, 4]);
+    }
+
+    #[test]
+    fn structure_fragment_has_a_four_byte_prefix_with_its_handle() {
+        let fragment = [0xA0, 0x02, 0xAF, 0xC1, 1, 2];
+        let (prefix, data) = EipClient::split_fragment_type_prefix(&fragment).expect("split");
+        assert_eq!(prefix, &[0xA0, 0x02, 0xAF, 0xC1]);
+        assert_eq!(data, &[1, 2]);
+    }
+
+    #[test]
+    fn bare_prefix_has_no_data() {
+        // What the controller answers when the offset equals the data length.
+        let fragment = [0xA0, 0x02, 0xAF, 0xC1];
+        let (_, data) = EipClient::split_fragment_type_prefix(&fragment).expect("split");
+        assert!(data.is_empty());
+    }
+
+    #[test]
+    fn fragment_shorter_than_its_prefix_is_an_error() {
+        for (fragment, expected) in [
+            (&[][..], "type prefix"),
+            (&[0xCA][..], "type prefix"),
+            (&[0xA0, 0x02][..], "structure handle"),
+            (&[0xA0, 0x02, 0xAF][..], "structure handle"),
+        ] {
+            let error = EipClient::split_fragment_type_prefix(fragment)
+                .expect_err("too short to hold a prefix");
+            assert!(
+                error.to_string().contains(expected),
+                "{fragment:02X?}: {error}"
+            );
+        }
+    }
+}
+
+#[cfg(test)]
 mod write_request_tests {
     use super::EipClient;
     use crate::PlcValue;

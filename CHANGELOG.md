@@ -14,12 +14,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   Service Packet with general status `0x1E` (embedded service error) and still
   returns every embedded reply; the client treated `0x1E` as a failure of the
   whole packet, so one unknown tag turned all results into errors. Each
-  operation now gets its own result, as the batch API documents. With
-  `BatchConfig::continue_on_error` set to `false`, any failed operation stops
-  the batch: `execute_batch` returns an error and no later packet is sent.
-  On a controller that answers `0x1E` this keeps the earlier behaviour; an
-  operation that failed in a packet answered with general status `0x00`, or
-  whose read recovery failed, used to let the batch go on and now stops it.
+  operation now gets its own result, as the batch API documents, when
+  `BatchConfig::continue_on_error` is `true` (the default). With it set to
+  `false`, a `0x1E` reply still fails the packet and stops the batch, as
+  before. Replies with general status `0x00` are handled as before.
 
 ## [1.2.1] - 2026-08-22
 

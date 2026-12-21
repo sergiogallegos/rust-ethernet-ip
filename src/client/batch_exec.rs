@@ -116,23 +116,6 @@ impl EipClient {
 
             match self.execute_operation_group(group).await {
                 Ok(mut group_results) => {
-                    // A packet can succeed as a whole while some of its
-                    // operations failed (general status 0x1E). Without
-                    // continue_on_error, that failure stops the batch before
-                    // any later packet is sent, as a failed packet does.
-                    if !self.batch_config.continue_on_error
-                        && let Some((operation, error)) = group_results.iter().find_map(|result| {
-                            result
-                                .result
-                                .as_ref()
-                                .err()
-                                .map(|error| (&result.operation, error))
-                        })
-                    {
-                        return Err(crate::error::EtherNetIpError::Protocol(format!(
-                            "Batch stopped after a failed operation ({operation:?}): {error}"
-                        )));
-                    }
                     all_results.append(&mut group_results);
                 }
                 Err(e) => {
@@ -769,11 +752,21 @@ impl EipClient {
         );
 
         // 0x1E (embedded service error) means at least one embedded service
-        // failed; Logix still returns every embedded reply, so each operation
-        // gets its own result below. Any other general status fails the packet.
-        if general_status != 0x00 && general_status != CIP_STATUS_EMBEDDED_SERVICE_ERROR {
+        // failed; Logix still returns every embedded reply. With
+        // continue_on_error, each operation gets its own result below. Without
+        // it, the packet fails as a whole, as it always has, which stops the
+        // batch. Any other non-zero general status fails the packet.
+        let per_operation_results = general_status == CIP_STATUS_EMBEDDED_SERVICE_ERROR
+            && self.batch_config.continue_on_error;
+        if general_status != 0x00 && !per_operation_results {
             return Err(crate::error::EtherNetIpError::Protocol(
-                Self::describe_multiple_service_error(general_status),
+                self.describe_multiple_service_error(
+                    general_status,
+                    &operations
+                        .iter()
+                        .map(|prepared| prepared.operation.clone())
+                        .collect::<Vec<_>>(),
+                ),
             ));
         }
 

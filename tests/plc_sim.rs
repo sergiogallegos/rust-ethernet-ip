@@ -102,6 +102,11 @@ pub struct SimBehavior {
     /// route (CODEX-BJ), where the per-tag symbolic request was rejected
     /// universally while plain reads and bulk discovery both succeeded.
     pub reject_get_attribute_list: bool,
+    /// Forces the general status of every Multiple Service Packet reply.
+    /// `Some(0x00)` keeps success even when an embedded service failed, as
+    /// some controllers answer; any other value replaces the 0x1E/0x00 a
+    /// CompactLogix 5380 returns. The embedded replies are still sent.
+    pub msp_general_status: Option<u8>,
 }
 
 struct SimRuntimeBehavior {
@@ -1161,7 +1166,10 @@ fn build_multiple_service_response(
     let mut response = vec![
         CIP_REPLY_MULTIPLE_SERVICE_PACKET,
         0x00,
-        CIP_STATUS_SUCCESS,
+        behavior
+            .config
+            .msp_general_status
+            .unwrap_or(CIP_STATUS_SUCCESS),
         0x00,
     ];
     response.extend_from_slice(&(service_count as u16).to_le_bytes());

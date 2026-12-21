@@ -263,16 +263,19 @@ impl EipClient {
                         return Err(e);
                     }
 
-                    // Create error results for this group
+                    // The packet error belongs to the operations that were sent;
+                    // an operation held back by its own preparation failure keeps
+                    // that failure, whatever happened to the rest of its group.
                     for (op, error) in group.iter().zip(finalize_errors) {
-                        let message =
-                            error.map_or_else(|| e.to_string(), |error| error.to_string());
-                        let error_result = BatchResult {
-                            operation: op.operation.clone(),
-                            result: Err(BatchError::NetworkError(message)),
-                            execution_time_us: 0,
+                        let result = match error {
+                            Some(error) => BatchError::Other(error.to_string()),
+                            None => BatchError::NetworkError(e.to_string()),
                         };
-                        all_results.push(error_result);
+                        all_results.push(BatchResult {
+                            operation: op.operation.clone(),
+                            result: Err(result),
+                            execution_time_us: 0,
+                        });
                     }
                 }
             }

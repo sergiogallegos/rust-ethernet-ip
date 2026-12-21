@@ -5,6 +5,9 @@ use crate::types::PlcValue;
 use std::collections::HashMap;
 use tokio::time::Instant;
 
+/// Multiple Service Packet general status when an embedded service failed.
+const CIP_STATUS_EMBEDDED_SERVICE_ERROR: u8 = 0x1E;
+
 /// A packed BOOL DWORD of a batch: array path (ASCII-lowercased: Logix names
 /// ignore case) and DWORD index.
 type BoolDwordKey = (String, u32);
@@ -998,7 +1001,14 @@ impl EipClient {
             num_replies
         );
 
-        if general_status != 0x00 {
+        // 0x1E (embedded service error) means at least one embedded service
+        // failed; Logix still returns every embedded reply. With
+        // continue_on_error, each operation gets its own result below. Without
+        // it, the packet fails as a whole, as it always has, which stops the
+        // batch. Any other non-zero general status fails the packet.
+        let per_operation_results = general_status == CIP_STATUS_EMBEDDED_SERVICE_ERROR
+            && self.batch_config.continue_on_error;
+        if general_status != 0x00 && !per_operation_results {
             return Err(crate::error::EtherNetIpError::Protocol(
                 self.describe_multiple_service_error(
                     general_status,

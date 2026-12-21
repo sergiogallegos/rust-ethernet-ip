@@ -42,6 +42,16 @@ batch restored them:
 | After the change batch | `800000BC 4000010C` | `800000BC 4000010C` |
 | After the restore batch | `800000A3 C0000103` | `800000A3 C0000103` |
 
+## Later Revision
+
+This capture was taken on the first version of the fix, which sent all the
+bit writes of one word in the same packet, each carrying the earlier bits.
+Review showed that a bit the controller rejected was then written by the next
+operation. The revised fix sends a dependent write in a later packet and
+builds it from the value the controller accepted. That packet layout was not
+rerun on the controller; it is covered by simulator regressions that reject
+writes at chosen positions and compare every result with the readback.
+
 ## Restore Confirmation
 
 Raw DWORDs equal to the captured starting value after every run. The tag was

@@ -5,28 +5,80 @@ use crate::types::PlcValue;
 use std::collections::HashMap;
 use tokio::time::Instant;
 
-/// Packed BOOL DWORDs already computed earlier in the same batch, keyed by
-/// array path (ASCII-lowercased: Logix names ignore case) and DWORD index.
-/// Later bit writes to the same DWORD build on this value instead of rereading
-/// the controller, whose copy does not yet hold the earlier writes of the
-/// batch.
-type PendingBoolDwords = HashMap<(String, u32), u32>;
+/// A packed BOOL DWORD of a batch: array path (ASCII-lowercased: Logix names
+/// ignore case) and DWORD index.
+type BoolDwordKey = (String, u32);
 
-/// Drops pending DWORDs of any array that a write to `tag_name` may touch
-/// (the array itself, one of its elements, or a structure that contains it),
-/// so a later bit write rereads the controller.
-fn forget_overlapping_dwords(pending_dwords: &mut PendingBoolDwords, tag_name: &str) {
-    let tag_name = tag_name.to_ascii_lowercase();
-    let tag_name = tag_name.as_str();
-    let overlaps = |outer: &str, inner: &str| {
+/// Packed BOOL DWORD values the controller confirmed during the batch: the
+/// value of each accepted bit write. A later bit write to the same DWORD
+/// builds on it instead of rereading the controller.
+type PendingBoolDwords = HashMap<BoolDwordKey, u32>;
+
+/// True when a write to one path may change the data at the other: the same
+/// tag, one of its elements or members, or a structure that contains it.
+/// Both paths are ASCII-lowercased.
+fn paths_overlap(a: &str, b: &str) -> bool {
+    let contains = |outer: &str, inner: &str| {
         inner == outer
             || inner
                 .strip_prefix(outer)
                 .is_some_and(|rest| rest.starts_with('[') || rest.starts_with('.'))
     };
-    pending_dwords.retain(|(array_path, _), _| {
-        !overlaps(array_path, tag_name) && !overlaps(tag_name, array_path)
-    });
+    contains(a, b) || contains(b, a)
+}
+
+/// Drops confirmed DWORDs of any array that a write to `tag_name` may touch
+/// (the array itself, one of its elements, or a structure that contains it),
+/// so a later bit write rereads the controller.
+fn forget_overlapping_dwords(pending_dwords: &mut PendingBoolDwords, tag_name: &str) {
+    let tag_name = tag_name.to_ascii_lowercase();
+    pending_dwords.retain(|(array_path, _), _| !paths_overlap(array_path, &tag_name));
+}
+
+/// Sets or clears one bit of a packed BOOL DWORD.
+fn with_bit(dword: u32, bit_index: u32, bit_value: bool) -> u32 {
+    if bit_value {
+        dword | (1u32 << bit_index)
+    } else {
+        dword & !(1u32 << bit_index)
+    }
+}
+
+/// Writes already planned earlier in the same batch, used while preparing it.
+#[derive(Default)]
+struct BatchWritePlan {
+    /// DWORDs that an earlier packed BOOL bit write changes.
+    bool_dwords: std::collections::HashSet<BoolDwordKey>,
+    /// Lowercased paths of earlier writes that are not packed bit writes.
+    plain_writes: Vec<String>,
+}
+
+impl BatchWritePlan {
+    /// True when an earlier write of the batch may change this DWORD.
+    fn touches(&self, key: &BoolDwordKey) -> bool {
+        self.bool_dwords.contains(key)
+            || self
+                .plain_writes
+                .iter()
+                .any(|path| paths_overlap(path, &key.0))
+    }
+}
+
+/// A packed BOOL element write in a batch. It writes the whole DWORD that
+/// holds the bit.
+#[derive(Clone)]
+struct PackedBoolWrite {
+    base_name: String,
+    key: BoolDwordKey,
+    bit_index: u32,
+    bit_value: bool,
+    /// The DWORD the request writes.
+    dword: u32,
+    /// An earlier write of the batch may change the same DWORD. The write is
+    /// sent in a later packet than that write, and its DWORD is rebuilt when
+    /// it is sent, from the value the controller confirmed, or reread when
+    /// the earlier write failed. A rejected bit is never written again.
+    dependent: bool,
 }
 
 #[derive(Clone)]
@@ -34,6 +86,28 @@ struct PreparedBatchOperation {
     operation: BatchOperation,
     service_request: Vec<u8>,
     array_classification: Option<PreparedArrayClassification>,
+    /// Set for a packed BOOL element write.
+    packed_bool_write: Option<PackedBoolWrite>,
+    /// Lowercased tag path of any other write.
+    plain_write_path: Option<String>,
+}
+
+impl PreparedBatchOperation {
+    /// True when this operation must be sent in a later packet than `earlier`,
+    /// because its DWORD depends on the controller's reply to `earlier`.
+    fn depends_on(&self, earlier: &PreparedBatchOperation) -> bool {
+        let Some(write) = self.packed_bool_write.as_ref().filter(|w| w.dependent) else {
+            return false;
+        };
+        earlier
+            .packed_bool_write
+            .as_ref()
+            .is_some_and(|other| other.key == write.key)
+            || earlier
+                .plain_write_path
+                .as_ref()
+                .is_some_and(|path| paths_overlap(path, &write.key.0))
+    }
 }
 
 #[derive(Clone)]
@@ -127,29 +201,75 @@ impl EipClient {
         };
 
         let mut all_results = Vec::with_capacity(operations.len());
+        let mut confirmed_bool_dwords = PendingBoolDwords::new();
 
         // Execute each group
-        for (group_index, group) in operation_groups.iter().enumerate() {
+        for (group_index, mut group) in operation_groups.into_iter().enumerate() {
             tracing::debug!(
                 "[BATCH] Processing group {} with {} operations",
                 group_index + 1,
                 group.len()
             );
 
-            match self.execute_operation_group(group).await {
-                Ok(mut group_results) => {
-                    all_results.append(&mut group_results);
+            let mut finalize_errors = self
+                .finalize_dependent_bool_writes(&mut group, &confirmed_bool_dwords)
+                .await;
+            if !self.batch_config.continue_on_error
+                && let Some(error) = finalize_errors.iter_mut().find_map(Option::take)
+            {
+                return Err(error);
+            }
+            let sendable: Vec<PreparedBatchOperation> = group
+                .iter()
+                .zip(&finalize_errors)
+                .filter(|(_, error)| error.is_none())
+                .map(|(operation, _)| operation.clone())
+                .collect();
+            let sent = if sendable.is_empty() {
+                Ok(Vec::new())
+            } else {
+                self.execute_operation_group(&sendable).await
+            };
+
+            match sent {
+                Ok(sent_results) => {
+                    let mut sent_results = sent_results.into_iter();
+                    let group_results: Vec<BatchResult> = group
+                        .iter()
+                        .zip(finalize_errors)
+                        .map(|(operation, error)| match error {
+                            Some(error) => BatchResult {
+                                operation: operation.operation.clone(),
+                                result: Err(BatchError::Other(error.to_string())),
+                                execution_time_us: 0,
+                            },
+                            None => sent_results.next().unwrap_or_else(|| BatchResult {
+                                operation: operation.operation.clone(),
+                                result: Err(BatchError::Other(
+                                    "Missing result from response".to_string(),
+                                )),
+                                execution_time_us: 0,
+                            }),
+                        })
+                        .collect();
+                    Self::record_bool_write_outcomes(&mut confirmed_bool_dwords, &group, |i| {
+                        group_results[i].result.is_ok()
+                    });
+                    all_results.extend(group_results);
                 }
                 Err(e) => {
+                    Self::record_bool_write_outcomes(&mut confirmed_bool_dwords, &group, |_| false);
                     if !self.batch_config.continue_on_error {
                         return Err(e);
                     }
 
                     // Create error results for this group
-                    for op in group {
+                    for (op, error) in group.iter().zip(finalize_errors) {
+                        let message =
+                            error.map_or_else(|| e.to_string(), |error| error.to_string());
                         let error_result = BatchResult {
                             operation: op.operation.clone(),
-                            result: Err(BatchError::NetworkError(e.to_string())),
+                            result: Err(BatchError::NetworkError(message)),
                             execution_time_us: 0,
                         };
                         all_results.push(error_result);
@@ -413,16 +533,12 @@ impl EipClient {
         operations: &[BatchOperation],
     ) -> crate::error::Result<Vec<Vec<PreparedBatchOperation>>> {
         let mut prepared = Vec::with_capacity(operations.len());
-        let mut pending_dwords = PendingBoolDwords::new();
+        let mut plan = BatchWritePlan::default();
         for operation in operations {
-            let (service_request, array_classification) = self
-                .build_batch_service_request(operation, &mut pending_dwords)
-                .await?;
-            prepared.push(PreparedBatchOperation {
-                operation: operation.clone(),
-                service_request,
-                array_classification,
-            });
+            prepared.push(
+                self.build_batch_service_request(operation, &mut plan)
+                    .await?,
+            );
         }
 
         Ok(self.pack_prepared_operations(prepared))
@@ -442,8 +558,12 @@ impl EipClient {
             let exceeds_packet_size = !current_group.is_empty()
                 && max_packet_size > 0
                 && self.group_wire_len_with_candidate(&current_group, &operation) > max_packet_size;
+            // The services of one packet cannot see each other's results.
+            let depends_on_group = current_group
+                .iter()
+                .any(|earlier| operation.depends_on(earlier));
 
-            if exceeds_operation_count || exceeds_packet_size {
+            if exceeds_operation_count || exceeds_packet_size || depends_on_group {
                 groups.push(std::mem::take(&mut current_group));
             }
 
@@ -615,8 +735,15 @@ impl EipClient {
     async fn build_batch_service_request(
         &mut self,
         operation: &BatchOperation,
-        pending_dwords: &mut PendingBoolDwords,
-    ) -> crate::error::Result<(Vec<u8>, Option<PreparedArrayClassification>)> {
+        plan: &mut BatchWritePlan,
+    ) -> crate::error::Result<PreparedBatchOperation> {
+        let prepared = |service_request, array_classification| PreparedBatchOperation {
+            operation: operation.clone(),
+            service_request,
+            array_classification,
+            packed_bool_write: None,
+            plain_write_path: None,
+        };
         match operation {
             BatchOperation::Read { tag_name } => {
                 if let Some((base_name, index)) = self.parse_array_element_access(tag_name) {
@@ -632,12 +759,23 @@ impl EipClient {
                     } else {
                         self.build_read_request(tag_name)?
                     };
-                    return Ok((request, Some(classification)));
+                    return Ok(prepared(request, Some(classification)));
                 }
 
-                Ok((self.build_read_request(tag_name)?, None))
+                Ok(prepared(self.build_read_request(tag_name)?, None))
             }
             BatchOperation::Write { tag_name, value } => {
+                let plain_write = |this: &Self,
+                                   plan: &mut BatchWritePlan,
+                                   classification: Option<PreparedArrayClassification>|
+                 -> crate::error::Result<PreparedBatchOperation> {
+                    let path = tag_name.to_ascii_lowercase();
+                    plan.plain_writes.push(path.clone());
+                    let mut operation =
+                        prepared(this.build_write_request(tag_name, value)?, classification);
+                    operation.plain_write_path = Some(path);
+                    Ok(operation)
+                };
                 if let PlcValue::Bool(bit_value) = value
                     && let Some((base_name, index)) = self.parse_array_element_access(tag_name)
                 {
@@ -649,76 +787,43 @@ impl EipClient {
                         generation,
                     };
                     if !is_packed_bool {
-                        return Ok((
-                            self.build_write_request(tag_name, value)?,
-                            Some(classification),
-                        ));
+                        return plain_write(self, plan, Some(classification));
                     }
                     let dword_index = index / 32;
                     let bit_index = index % 32;
-                    let pending_key = (base_name.to_ascii_lowercase(), dword_index);
-                    if let Some(mut dword) = pending_dwords.get(&pending_key).copied() {
-                        if *bit_value {
-                            dword |= 1u32 << bit_index;
-                        } else {
-                            dword &= !(1u32 << bit_index);
-                        }
-                        pending_dwords.insert(pending_key, dword);
-                        let request = self.build_write_array_request_with_index(
-                            &base_name,
-                            dword_index,
-                            1,
-                            values::BOOL_ARRAY_DWORD,
-                            &dword.to_le_bytes(),
-                        )?;
-                        return Ok((request, Some(classification)));
-                    }
-                    let response = self
-                        .send_cip_request(&self.build_read_array_request(
-                            &base_name,
-                            dword_index,
-                            1,
-                        ))
-                        .await?;
-                    let cip_data = self.extract_cip_from_response(&response)?;
-                    let mut dword = match self.parse_bool_array_dword_response(&cip_data) {
-                        Ok(dword) => dword,
-                        Err(error) if Self::is_schema_drift_read_error(&error) => {
-                            self.evict_array_type_cache_entry(&base_name);
-                            self.diagnostic_counters
-                                .schema_type_contradictions
-                                .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-                            let generation = self.schema_generation();
-                            let is_packed_bool = self.detect_bool_array_path(&base_name).await?;
-                            classification = PreparedArrayClassification {
-                                array_path: base_name.clone(),
-                                is_packed_bool,
-                                generation,
-                            };
-                            if !is_packed_bool {
-                                return Ok((
-                                    self.build_write_request(tag_name, value)?,
-                                    Some(classification),
-                                ));
-                            }
-                            let retry_response = self
-                                .send_cip_request(&self.build_read_array_request(
-                                    &base_name,
-                                    dword_index,
-                                    1,
-                                ))
-                                .await?;
-                            let retry_cip = self.extract_cip_from_response(&retry_response)?;
-                            self.parse_bool_array_dword_response(&retry_cip)?
-                        }
-                        Err(error) => return Err(error),
-                    };
-                    if *bit_value {
-                        dword |= 1u32 << bit_index;
+                    let key = (base_name.to_ascii_lowercase(), dword_index);
+                    // A write that depends on an earlier one of the batch gets
+                    // its DWORD when it is sent; the request built here only
+                    // sizes the packet.
+                    let dependent = plan.touches(&key);
+                    let dword = if dependent {
+                        0
                     } else {
-                        dword &= !(1u32 << bit_index);
-                    }
-                    pending_dwords.insert(pending_key, dword);
+                        match self.read_packed_bool_dword(&base_name, dword_index).await {
+                            Ok(dword) => dword,
+                            Err(error) if Self::is_schema_drift_read_error(&error) => {
+                                self.evict_array_type_cache_entry(&base_name);
+                                self.diagnostic_counters
+                                    .schema_type_contradictions
+                                    .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+                                let generation = self.schema_generation();
+                                let is_packed_bool =
+                                    self.detect_bool_array_path(&base_name).await?;
+                                classification = PreparedArrayClassification {
+                                    array_path: base_name.clone(),
+                                    is_packed_bool,
+                                    generation,
+                                };
+                                if !is_packed_bool {
+                                    return plain_write(self, plan, Some(classification));
+                                }
+                                self.read_packed_bool_dword(&base_name, dword_index).await?
+                            }
+                            Err(error) => return Err(error),
+                        }
+                    };
+                    let dword = with_bit(dword, bit_index, *bit_value);
+                    plan.bool_dwords.insert(key.clone());
 
                     let request = self.build_write_array_request_with_index(
                         &base_name,
@@ -727,11 +832,101 @@ impl EipClient {
                         values::BOOL_ARRAY_DWORD,
                         &dword.to_le_bytes(),
                     )?;
-                    return Ok((request, Some(classification)));
+                    let mut operation = prepared(request, Some(classification));
+                    operation.packed_bool_write = Some(PackedBoolWrite {
+                        base_name,
+                        key,
+                        bit_index,
+                        bit_value: *bit_value,
+                        dword,
+                        dependent,
+                    });
+                    return Ok(operation);
                 }
 
-                forget_overlapping_dwords(pending_dwords, tag_name);
-                Ok((self.build_write_request(tag_name, value)?, None))
+                plain_write(self, plan, None)
+            }
+        }
+    }
+
+    /// Reads one DWORD of a packed BOOL array from the controller.
+    async fn read_packed_bool_dword(
+        &mut self,
+        base_name: &str,
+        dword_index: u32,
+    ) -> crate::error::Result<u32> {
+        let response = self
+            .send_cip_request(&self.build_read_array_request(base_name, dword_index, 1))
+            .await?;
+        let cip_data = self.extract_cip_from_response(&response)?;
+        self.parse_bool_array_dword_response(&cip_data)
+    }
+
+    /// Gives each dependent packed BOOL write of `group` its DWORD: the bit
+    /// applied to the value the controller confirmed earlier in the batch, or
+    /// to a fresh controller read when there is none. Returns, for each
+    /// operation, the error that keeps it from being sent.
+    async fn finalize_dependent_bool_writes(
+        &mut self,
+        group: &mut [PreparedBatchOperation],
+        confirmed: &PendingBoolDwords,
+    ) -> Vec<Option<crate::error::EtherNetIpError>> {
+        let mut errors = Vec::with_capacity(group.len());
+        for operation in group.iter_mut() {
+            let Some(write) = operation
+                .packed_bool_write
+                .as_mut()
+                .filter(|write| write.dependent)
+            else {
+                errors.push(None);
+                continue;
+            };
+            let base = match confirmed.get(&write.key) {
+                Some(dword) => Ok(*dword),
+                None => {
+                    self.read_packed_bool_dword(&write.base_name, write.key.1)
+                        .await
+                }
+            };
+            let request = base.and_then(|base| {
+                write.dword = with_bit(base, write.bit_index, write.bit_value);
+                self.build_write_array_request_with_index(
+                    &write.base_name,
+                    write.key.1,
+                    1,
+                    values::BOOL_ARRAY_DWORD,
+                    &write.dword.to_le_bytes(),
+                )
+            });
+            match request {
+                Ok(request) => {
+                    operation.service_request = request;
+                    errors.push(None);
+                }
+                Err(error) => errors.push(Some(error)),
+            }
+        }
+        errors
+    }
+
+    /// Records what the controller's replies to `group` mean for later packed
+    /// BOOL writes: an accepted bit write confirms its DWORD, a rejected one
+    /// forgets it, and any other write forgets the DWORDs it may change.
+    fn record_bool_write_outcomes(
+        confirmed: &mut PendingBoolDwords,
+        group: &[PreparedBatchOperation],
+        accepted: impl Fn(usize) -> bool,
+    ) {
+        for (index, operation) in group.iter().enumerate() {
+            if let Some(write) = &operation.packed_bool_write {
+                if accepted(index) {
+                    confirmed.insert(write.key.clone(), write.dword);
+                } else {
+                    confirmed.remove(&write.key);
+                }
+            }
+            if let Some(path) = &operation.plain_write_path {
+                forget_overlapping_dwords(confirmed, path);
             }
         }
     }
@@ -1041,8 +1236,8 @@ impl EipClient {
 #[cfg(test)]
 mod tests {
     use super::{
-        EipClient, PendingBoolDwords, PreparedArrayClassification, PreparedBatchOperation,
-        forget_overlapping_dwords,
+        BatchWritePlan, EipClient, PackedBoolWrite, PendingBoolDwords, PreparedArrayClassification,
+        PreparedBatchOperation, forget_overlapping_dwords,
     };
 
     #[test]
@@ -1077,6 +1272,118 @@ mod tests {
     use crate::batch::{BatchConfig, BatchError, BatchOperation};
     use crate::types::PlcValue;
 
+    fn bool_write(
+        array: &str,
+        dword_index: u32,
+        bit_index: u32,
+        dependent: bool,
+    ) -> PreparedBatchOperation {
+        let tag_name = format!("{array}[{}]", dword_index * 32 + bit_index);
+        PreparedBatchOperation {
+            operation: BatchOperation::Write {
+                tag_name,
+                value: PlcValue::Bool(true),
+            },
+            service_request: vec![0x4D; 16],
+            array_classification: None,
+            packed_bool_write: Some(PackedBoolWrite {
+                base_name: array.to_string(),
+                key: (array.to_ascii_lowercase(), dword_index),
+                bit_index,
+                bit_value: true,
+                dword: 1 << bit_index,
+                dependent,
+            }),
+            plain_write_path: None,
+        }
+    }
+
+    fn plain_write(tag_name: &str) -> PreparedBatchOperation {
+        PreparedBatchOperation {
+            operation: BatchOperation::Write {
+                tag_name: tag_name.to_string(),
+                value: PlcValue::Dint(0),
+            },
+            service_request: vec![0x4D; 16],
+            array_classification: None,
+            packed_bool_write: None,
+            plain_write_path: Some(tag_name.to_ascii_lowercase()),
+        }
+    }
+
+    #[test]
+    fn write_plan_marks_writes_that_follow_a_touching_write() {
+        let mut plan = BatchWritePlan::default();
+        let key = |array: &str, dword| (array.to_ascii_lowercase(), dword);
+        assert!(!plan.touches(&key("Bits", 0)));
+        plan.bool_dwords.insert(key("Bits", 0));
+        assert!(plan.touches(&key("BITS", 0)));
+        assert!(!plan.touches(&key("Bits", 1)), "another DWORD");
+        assert!(!plan.touches(&key("Bits2", 0)), "another array");
+        plan.plain_writes.push("udt".to_string());
+        assert!(
+            plan.touches(&key("Udt.Flags", 3)),
+            "the containing structure"
+        );
+        plan.plain_writes.push("other[2]".to_string());
+        assert!(plan.touches(&key("Other", 0)), "an element of the array");
+        assert!(!plan.touches(&key("Other2", 0)));
+    }
+
+    #[test]
+    fn dependent_bool_writes_never_share_a_packet_with_what_they_depend_on() {
+        let client = EipClient::new_unconnected_for_testing();
+        let groups = client.pack_prepared_operations(vec![
+            bool_write("Bits", 0, 1, false),
+            bool_write("Bits", 1, 0, false),
+            bool_write("Bits", 0, 2, true),
+            prepared_read("Other", 8),
+            bool_write("Bits", 0, 3, true),
+        ]);
+        let sizes: Vec<usize> = groups.iter().map(Vec::len).collect();
+        // Another DWORD shares the packet; each dependent write starts a new
+        // packet after the write to the same DWORD.
+        assert_eq!(sizes, [2, 2, 1]);
+
+        let groups = client.pack_prepared_operations(vec![
+            plain_write("Udt"),
+            bool_write("Udt.Flags", 0, 1, true),
+            bool_write("Bits", 0, 1, false),
+        ]);
+        let sizes: Vec<usize> = groups.iter().map(Vec::len).collect();
+        assert_eq!(sizes, [1, 2], "a write to the containing structure");
+    }
+
+    #[test]
+    fn bool_write_outcomes_confirm_only_accepted_dwords() {
+        let key = |array: &str, dword| (array.to_ascii_lowercase(), dword);
+        let group = [
+            bool_write("Bits", 0, 1, false),
+            bool_write("Bits", 1, 2, false),
+        ];
+
+        let mut confirmed = PendingBoolDwords::new();
+        EipClient::record_bool_write_outcomes(&mut confirmed, &group, |i| i == 0);
+        assert_eq!(confirmed.get(&key("Bits", 0)), Some(&0b10));
+        assert_eq!(confirmed.get(&key("Bits", 1)), None, "rejected");
+
+        // A rejected write forgets a DWORD confirmed earlier.
+        EipClient::record_bool_write_outcomes(&mut confirmed, &group[..1], |_| false);
+        assert!(confirmed.is_empty());
+
+        // A failed packet confirms nothing.
+        let mut confirmed: PendingBoolDwords = [(key("Bits", 0), 7), (key("Bits", 1), 9)].into();
+        EipClient::record_bool_write_outcomes(&mut confirmed, &group, |_| false);
+        assert!(confirmed.is_empty());
+
+        // Any write that may change the array forgets its DWORDs, accepted or not.
+        let mut confirmed: PendingBoolDwords =
+            [(key("Udt.Flags", 0), 7), (key("Bits", 0), 9)].into();
+        EipClient::record_bool_write_outcomes(&mut confirmed, &[plain_write("UDT")], |_| true);
+        assert_eq!(confirmed.len(), 1);
+        assert!(confirmed.contains_key(&key("Bits", 0)));
+    }
+
     fn prepared_read(name: &str, service_len: usize) -> PreparedBatchOperation {
         PreparedBatchOperation {
             operation: BatchOperation::Read {
@@ -1084,6 +1391,8 @@ mod tests {
             },
             service_request: vec![0x4C; service_len],
             array_classification: None,
+            packed_bool_write: None,
+            plain_write_path: None,
         }
     }
 
@@ -1106,6 +1415,8 @@ mod tests {
                 is_packed_bool,
                 generation: client.schema_generation(),
             }),
+            packed_bool_write: None,
+            plain_write_path: None,
         }
     }
 
@@ -1210,6 +1521,8 @@ mod tests {
             },
             service_request: Vec::new(),
             array_classification: read.array_classification.clone(),
+            packed_bool_write: None,
+            plain_write_path: None,
         };
 
         client.refresh_schema().await;

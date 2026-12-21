@@ -2,7 +2,7 @@ mod plc_sim;
 
 use plc_sim::{SimBehavior, SimulatedPlc};
 use rust_ethernet_ip::error::EtherNetIpError;
-use rust_ethernet_ip::{BatchError, BatchOperation, EipClient, PlcValue};
+use rust_ethernet_ip::{BatchConfig, BatchError, BatchOperation, EipClient, PlcValue};
 
 #[tokio::test]
 async fn simulated_plc_read_write_dint() {
@@ -618,6 +618,195 @@ async fn batch_bool_writes_to_one_dword_combine_across_name_spellings() {
             PlcValue::Bool(expected),
             "BOOL_ARRAY[{index}]"
         );
+    }
+}
+
+/// Runs one batch that sets packed BOOL bits to true, with the simulator
+/// rejecting the BOOL_ARRAY writes at the given write counts, and returns
+/// whether each operation succeeded and the bits read back afterwards.
+/// `names` are the element paths; every bit starts false.
+async fn bool_batch_with_rejections(
+    names: &[&str],
+    rejected_writes: &[usize],
+    max_operations_per_packet: usize,
+    optimize_packet_packing: bool,
+    continue_on_error: bool,
+    extra: &[(usize, BatchOperation)],
+) -> (Vec<bool>, Vec<bool>) {
+    let sim = SimulatedPlc::start_with_behavior(SimBehavior {
+        fail_write_once_on_counts: rejected_writes
+            .iter()
+            .map(|count| ("BOOL_ARRAY".to_string(), *count))
+            .collect(),
+        ..SimBehavior::default()
+    })
+    .await;
+    let mut client = EipClient::connect(&format!("{}", sim.address))
+        .await
+        .expect("connect");
+    client.configure_batch_operations(BatchConfig {
+        max_operations_per_packet,
+        continue_on_error,
+        optimize_packet_packing,
+        ..BatchConfig::default()
+    });
+    for name in names {
+        assert_eq!(
+            client.read_tag(name).await.expect("start value"),
+            PlcValue::Bool(false),
+            "{name} starts false"
+        );
+    }
+
+    let mut operations: Vec<BatchOperation> = names
+        .iter()
+        .map(|name| BatchOperation::Write {
+            tag_name: (*name).to_string(),
+            value: PlcValue::Bool(true),
+        })
+        .collect();
+    for (position, operation) in extra {
+        operations.insert(*position, operation.clone());
+    }
+    let results = client.execute_batch(&operations).await.expect("batch");
+    assert_eq!(results.len(), operations.len());
+    let accepted = results
+        .iter()
+        .filter(|result| {
+            matches!(
+                &result.operation,
+                BatchOperation::Write {
+                    value: PlcValue::Bool(_),
+                    ..
+                }
+            )
+        })
+        .map(|result| result.result.is_ok())
+        .collect();
+
+    let mut read_back = Vec::new();
+    for name in names {
+        read_back.push(client.read_tag(name).await.expect("read back") == PlcValue::Bool(true));
+    }
+    (accepted, read_back)
+}
+
+/// Every packing mode the batch can use for the same operations.
+const BOOL_BATCH_MODES: [(usize, bool, bool); 8] = [
+    (1, false, true),
+    (2, false, true),
+    (1, true, true),
+    (2, true, true),
+    (1, false, false),
+    (2, false, false),
+    (1, true, false),
+    (2, true, false),
+];
+
+#[tokio::test]
+async fn rejected_bool_write_is_not_replayed_by_a_later_write_to_the_same_dword() {
+    for (max_ops, optimize, continue_on_error) in BOOL_BATCH_MODES {
+        let (accepted, read_back) = bool_batch_with_rejections(
+            &["BOOL_ARRAY[1]", "BOOL_ARRAY[2]"],
+            &[1],
+            max_ops,
+            optimize,
+            continue_on_error,
+            &[],
+        )
+        .await;
+        let mode = format!("max_ops={max_ops} optimize={optimize} continue={continue_on_error}");
+        assert_eq!(accepted, [false, true], "{mode}");
+        assert_eq!(read_back, accepted, "results match the controller, {mode}");
+    }
+}
+
+#[tokio::test]
+async fn bool_write_after_an_accepted_one_can_be_rejected_alone() {
+    for (max_ops, optimize, continue_on_error) in BOOL_BATCH_MODES {
+        let (accepted, read_back) = bool_batch_with_rejections(
+            &["BOOL_ARRAY[1]", "BOOL_ARRAY[2]"],
+            &[2],
+            max_ops,
+            optimize,
+            continue_on_error,
+            &[],
+        )
+        .await;
+        let mode = format!("max_ops={max_ops} optimize={optimize} continue={continue_on_error}");
+        assert_eq!(accepted, [true, false], "{mode}");
+        assert_eq!(read_back, accepted, "results match the controller, {mode}");
+    }
+}
+
+#[tokio::test]
+async fn rejected_middle_bool_write_is_not_replayed_by_the_next() {
+    for (max_ops, optimize, continue_on_error) in BOOL_BATCH_MODES {
+        let (accepted, read_back) = bool_batch_with_rejections(
+            &["BOOL_ARRAY[1]", "BOOL_ARRAY[2]", "BOOL_ARRAY[4]"],
+            &[2],
+            max_ops,
+            optimize,
+            continue_on_error,
+            &[],
+        )
+        .await;
+        let mode = format!("max_ops={max_ops} optimize={optimize} continue={continue_on_error}");
+        assert_eq!(accepted, [true, false, true], "{mode}");
+        assert_eq!(read_back, accepted, "results match the controller, {mode}");
+    }
+}
+
+#[tokio::test]
+async fn rejected_bool_write_is_not_replayed_across_name_spellings() {
+    for (max_ops, optimize, continue_on_error) in BOOL_BATCH_MODES {
+        let (accepted, read_back) = bool_batch_with_rejections(
+            &["bool_array[1]", "BOOL_ARRAY[2]", "Bool_Array[4]"],
+            &[1],
+            max_ops,
+            optimize,
+            continue_on_error,
+            &[],
+        )
+        .await;
+        let mode = format!("max_ops={max_ops} optimize={optimize} continue={continue_on_error}");
+        assert_eq!(accepted, [false, true, true], "{mode}");
+        assert_eq!(read_back, accepted, "results match the controller, {mode}");
+    }
+}
+
+#[tokio::test]
+async fn rejected_bool_write_is_not_replayed_across_other_operations() {
+    // An unrelated write and a read of the same DWORD between the two bit
+    // writes.
+    let extra = [
+        (
+            1,
+            BatchOperation::Write {
+                tag_name: "DINT_TAG".to_string(),
+                value: PlcValue::Dint(7),
+            },
+        ),
+        (
+            2,
+            BatchOperation::Read {
+                tag_name: "BOOL_ARRAY[1]".to_string(),
+            },
+        ),
+    ];
+    for (max_ops, optimize, continue_on_error) in BOOL_BATCH_MODES {
+        let (accepted, read_back) = bool_batch_with_rejections(
+            &["BOOL_ARRAY[1]", "BOOL_ARRAY[2]"],
+            &[1],
+            max_ops,
+            optimize,
+            continue_on_error,
+            &extra,
+        )
+        .await;
+        let mode = format!("max_ops={max_ops} optimize={optimize} continue={continue_on_error}");
+        assert_eq!(accepted, [false, true], "{mode}");
+        assert_eq!(read_back, accepted, "results match the controller, {mode}");
     }
 }
 

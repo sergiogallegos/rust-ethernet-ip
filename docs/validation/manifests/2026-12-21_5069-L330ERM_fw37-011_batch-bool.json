@@ -1,0 +1,75 @@
+{
+  "schema_version": 1,
+  "source": "docs/validation/2026-12-21_5069-L330ERM_fw37-011_batch-bool.md",
+  "date": "2026-12-21",
+  "repository_commit": "813f452db74f95e0009f34d957a30687a56d7bf0",
+  "library_version": "1.2.1",
+  "target": {
+    "family": "CompactLogix 5380",
+    "catalog": "5069-L330ERM/A",
+    "firmware": "37.011",
+    "topology": "Embedded Ethernet, Dual-IP, slot 0, CIP route [1, 0]"
+  },
+  "scope": {
+    "manifest": "docs/validation/2026-12-21_5069-L330ERM_fw37-011_batch-bool.md",
+    "total_paths": 64,
+    "writeable_paths": 12,
+    "read_only_paths": 52,
+    "tag": "BatchProbeBits",
+    "indices_written": [
+      0,
+      1,
+      5,
+      7,
+      30,
+      31,
+      32,
+      33,
+      40,
+      47,
+      62,
+      63
+    ]
+  },
+  "bindings": [
+    {
+      "name": "Rust",
+      "result": "pass",
+      "reads": {
+        "passed": 128,
+        "total": 128
+      },
+      "writes": {
+        "passed": 24,
+        "total": 24
+      },
+      "verify": {
+        "passed": 256,
+        "total": 256
+      },
+      "anomalies": 0
+    },
+    {
+      "name": "C#",
+      "result": "not-run"
+    },
+    {
+      "name": "Python",
+      "result": "not-run"
+    },
+    {
+      "name": "C/C++",
+      "result": "not-run"
+    }
+  ],
+  "restore": "verified",
+  "result": "pass",
+  "controller_project": "BatchProbe37",
+  "controller_mode": "Program",
+  "snapshots_hex": [
+    "0000000000000000",
+    "C0008103C00000A3",
+    "0000000000000000",
+    "0000000000000000"
+  ]
+}

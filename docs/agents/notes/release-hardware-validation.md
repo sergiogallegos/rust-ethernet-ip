@@ -20,6 +20,20 @@ Verified against CompactLogix 5069-L330ERM fw38, 2026-07-08.
   release blocker until explained. Reason: byte-identical cross-binding counts are the whole
   point of the shared manifest.
 
+## Pending for the next release after PR #33
+
+- [ ] Run the release candidate on an authorized bench PLC using the full
+  coverage manifest for Rust, Python and C#, plus the C/C++ smoke tests.
+  Run the [companion feature gate](../../validation/CROSS_BINDING_FEATURE_GATE.md)
+  and record per-binding results and restoration evidence under `docs/validation/`.
+  Link the dated report and JSON manifest here before checking off this item.
+
+The [PR #33 hardware record](../../validation/2026-12-21_5069-L330ERM_fw37-011_batch-bool.md)
+confirms Rust packed BOOL writes, preservation of neighboring bits and restoration
+on a 5069-L330ERM/A running 37.011 in Program mode. Wrapper testing remains pending.
+Rejected writes and failed rereads have simulator coverage only. A live check of
+those failure paths is optional and requires a separately authorized bench setup.
+
 ## Procedure
 
 ```bash

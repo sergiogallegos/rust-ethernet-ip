@@ -419,6 +419,9 @@ ctest --test-dir target/cpp --output-on-failure
 
 - [Instro](https://github.com/nominal-io/instro) uses `rust-ethernet-ip`
   in its EtherNet/IP integration for Allen-Bradley PLCs.
+- [OpenWebHMI](https://github.com/sergiogallegos/OpenWebHMI) is a web-based
+  SCADA/HMI platform that uses `rust-ethernet-ip` in its Rockwell EtherNet/IP
+  driver for CompactLogix and ControlLogix PLCs.
 
 ## Community and Support
 

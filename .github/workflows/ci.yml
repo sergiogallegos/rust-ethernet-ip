@@ -118,6 +118,7 @@ jobs:
         token: ${{ secrets.CODECOV_TOKEN }}
 
   python:
+    needs: cpp
     name: Python (${{ matrix.os }} / py${{ matrix.python }})
     runs-on: ${{ matrix.os }}
     strategy:
@@ -136,8 +137,12 @@ jobs:
       with:
         shared-key: python
 
-    - name: Build native library (release, with ffi)
-      run: cargo build --release --features ffi --locked
+    # Rust is still needed for the debug simulator used by the Python tests.
+    - name: Download verified native build
+      uses: actions/download-artifact@v8
+      with:
+        name: ${{ matrix.os == 'ubuntu-latest' && 'ubuntu-latest-native' || format('{0}-build', matrix.os) }}
+        path: target/release
 
     - name: Setup Python
       uses: actions/setup-python@v6
@@ -250,6 +255,18 @@ jobs:
     - name: Run C++ smoke
       shell: bash
       run: ctest --test-dir target/cpp --output-on-failure -C Release
+
+    # Windows and macOS ship only the native build. Linux adds the managed
+    # outputs in the final job after all validation gates pass.
+    - name: Upload verified native build
+      uses: actions/upload-artifact@v7
+      with:
+        name: ${{ matrix.os == 'ubuntu-latest' && 'ubuntu-latest-native' || format('{0}-build', matrix.os) }}
+        if-no-files-found: error
+        overwrite: true
+        path: |
+          target/release/librust_ethernet_ip.*
+          target/release/rust_ethernet_ip.dll
 
   version-check:
     name: Version consistency
@@ -387,34 +404,23 @@ jobs:
         python -c "import rust_ethernet_ip; print('imported', rust_ethernet_ip.__name__)"
 
   build:
-    name: Build
+    name: Build (ubuntu-latest)
     needs: [test, python, msrv, audit, semver-checks, cpp, package, version-check, validate-agent-files, validate-wiki, release-readiness, agent-commit-tests, full-coverage-manifest]
-    runs-on: ${{ matrix.os }}
-    strategy:
-      matrix:
-        os: [ubuntu-latest, windows-latest, macos-latest]
-
+    runs-on: ubuntu-latest
     steps:
     - uses: actions/checkout@v6
-
-    - name: Install Rust
-      uses: dtolnay/rust-toolchain@stable
-
-    - uses: Swatinem/rust-cache@v2
+    - name: Download verified native build
+      uses: actions/download-artifact@v8
       with:
-        shared-key: build
-
-    - name: Build Rust library
-      run: cargo build --release --features ffi --locked
+        name: ubuntu-latest-native
+        path: target/release
 
     - name: Setup .NET
-      if: matrix.os == 'ubuntu-latest'
       uses: actions/setup-dotnet@v5
       with:
         dotnet-version: '10.0.x'
 
     - name: Setup Node.js for the Web HMI example
-      if: matrix.os == 'ubuntu-latest'
       uses: actions/setup-node@v6
       with:
         node-version: '24'
@@ -422,24 +428,22 @@ jobs:
         cache-dependency-path: examples/CSharpWebHmi/frontend/package-lock.json
 
     - name: Build Web HMI frontend
-      if: matrix.os == 'ubuntu-latest'
       working-directory: examples/CSharpWebHmi/frontend
       run: |
         npm ci
         npm run build
 
     - name: Build C# library
-      if: matrix.os == 'ubuntu-latest'
       run: dotnet build csharp/RustEtherNetIp/RustEtherNetIp.csproj -c Release
 
     - name: Build C# Web HMI example
-      if: matrix.os == 'ubuntu-latest'
       run: dotnet build examples/CSharpWebHmi/CSharpWebHmi.csproj -c Release
 
     - name: Upload artifacts
       uses: actions/upload-artifact@v7
       with:
-        name: ${{ matrix.os }}-build
+        name: ubuntu-latest-build
+        if-no-files-found: error
         path: |
           target/release/librust_ethernet_ip.*
           target/release/rust_ethernet_ip.dll

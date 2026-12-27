@@ -1,0 +1,113 @@
+name: Native binding tests
+
+on:
+  workflow_call:
+    inputs:
+      os:
+        required: true
+        type: string
+      artifact:
+        required: true
+        type: string
+
+env:
+  CARGO_TERM_COLOR: always
+  SKIP_PLC_TESTS: '1'
+
+jobs:
+  cpp:
+    name: C++ header/example
+    runs-on: ${{ inputs.os }}
+
+    steps:
+    - uses: actions/checkout@v6
+    - uses: dtolnay/rust-toolchain@stable
+    - uses: Swatinem/rust-cache@v2
+      with:
+        shared-key: cpp
+    - uses: actions/setup-python@v6
+      with:
+        python-version: '3.12'
+    - name: Build native library (release, with ffi)
+      shell: bash
+      run: cargo build --release --features ffi --locked
+    - name: Resolve native library path
+      shell: bash
+      run: |
+        case "${{ runner.os }}" in
+          Windows) f="$GITHUB_WORKSPACE/target/release/rust_ethernet_ip.dll";;
+          macOS)   f="$GITHUB_WORKSPACE/target/release/librust_ethernet_ip.dylib";;
+          *)       f="$GITHUB_WORKSPACE/target/release/librust_ethernet_ip.so";;
+        esac
+        echo "RUST_ETHERNET_IP_NATIVE_LIB=$f" >> "$GITHUB_ENV"
+    - name: Check C header/export parity
+      shell: bash
+      run: python scripts/check-ffi-header-parity.py --library "$RUST_ETHERNET_IP_NATIVE_LIB"
+    - name: Configure C++ example
+      shell: bash
+      run: cmake -S examples/cpp -B target/cpp -DRUST_ETHERNET_IP_NATIVE_LIB="$RUST_ETHERNET_IP_NATIVE_LIB"
+    - name: Build C++ example
+      shell: bash
+      run: cmake --build target/cpp --config Release
+    - name: Run C++ smoke
+      shell: bash
+      run: ctest --test-dir target/cpp --output-on-failure -C Release
+
+    # Windows and macOS ship only the native build. Linux adds the managed
+    # outputs in the final job after all validation gates pass.
+    - name: Upload verified native build
+      uses: actions/upload-artifact@v7
+      with:
+        name: ${{ inputs.artifact }}
+        if-no-files-found: error
+        overwrite: true
+        path: |
+          target/release/librust_ethernet_ip.*
+          target/release/rust_ethernet_ip.dll
+
+  python:
+    needs: cpp
+    name: Python ${{ matrix.python }}
+    runs-on: ${{ inputs.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        python: ['3.10', '3.11', '3.12']
+
+    steps:
+    - uses: actions/checkout@v6
+
+    - name: Install Rust
+      uses: dtolnay/rust-toolchain@stable
+
+    - uses: Swatinem/rust-cache@v2
+      with:
+        shared-key: python
+
+    # Rust is still needed for the debug simulator used by the Python tests.
+    - name: Download verified native build
+      uses: actions/download-artifact@v8
+      with:
+        name: ${{ inputs.artifact }}
+        path: target/release
+
+    - name: Setup Python
+      uses: actions/setup-python@v6
+      with:
+        python-version: ${{ matrix.python }}
+
+    - name: Install Python wrapper
+      working-directory: python
+      run: |
+        python -m pip install --upgrade pip
+        pip install -e .
+
+    - name: Compile-check Python sources
+      working-directory: python
+      run: python -m compileall -q rust_ethernet_ip tests examples
+
+    - name: Run Python tests
+      working-directory: python
+      env:
+        RUST_ETHERNET_IP_START_SIM: '1'
+      run: python -m unittest discover -v tests

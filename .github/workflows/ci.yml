@@ -117,48 +117,23 @@ jobs:
         fail_ci_if_error: false
         token: ${{ secrets.CODECOV_TOKEN }}
 
-  python:
-    name: Python (${{ matrix.os }} / py${{ matrix.python }})
-    runs-on: ${{ matrix.os }}
+  bindings:
+    name: Bindings (${{ matrix.os }})
+    # Keep each Python matrix independent of runner availability on other OSes.
     strategy:
       fail-fast: false
       matrix:
-        os: [ubuntu-latest, windows-latest, macos-latest]
-        python: ['3.10', '3.11', '3.12']
-
-    steps:
-    - uses: actions/checkout@v6
-
-    - name: Install Rust
-      uses: dtolnay/rust-toolchain@stable
-
-    - uses: Swatinem/rust-cache@v2
-      with:
-        shared-key: python
-
-    - name: Build native library (release, with ffi)
-      run: cargo build --release --features ffi --locked
-
-    - name: Setup Python
-      uses: actions/setup-python@v6
-      with:
-        python-version: ${{ matrix.python }}
-
-    - name: Install Python wrapper
-      working-directory: python
-      run: |
-        python -m pip install --upgrade pip
-        pip install -e .
-
-    - name: Compile-check Python sources
-      working-directory: python
-      run: python -m compileall -q rust_ethernet_ip tests examples
-
-    - name: Run Python tests
-      working-directory: python
-      env:
-        RUST_ETHERNET_IP_START_SIM: '1'
-      run: python -m unittest discover -v tests
+        include:
+          - os: ubuntu-latest
+            artifact: ubuntu-latest-native
+          - os: windows-latest
+            artifact: windows-latest-build
+          - os: macos-latest
+            artifact: macos-latest-build
+    uses: ./.github/workflows/bindings.yml
+    with:
+      os: ${{ matrix.os }}
+      artifact: ${{ matrix.artifact }}
 
   msrv:
     name: MSRV
@@ -208,48 +183,6 @@ jobs:
         tool: cargo-semver-checks
     - name: Check public API against crates.io 1.1.0
       run: cargo semver-checks check-release --baseline-version 1.1.0
-
-  cpp:
-    name: C++ header/example (${{ matrix.os }})
-    runs-on: ${{ matrix.os }}
-    strategy:
-      fail-fast: false
-      matrix:
-        os: [ubuntu-latest, windows-latest, macos-latest]
-
-    steps:
-    - uses: actions/checkout@v6
-    - uses: dtolnay/rust-toolchain@stable
-    - uses: Swatinem/rust-cache@v2
-      with:
-        shared-key: cpp
-    - uses: actions/setup-python@v6
-      with:
-        python-version: '3.12'
-    - name: Build native library (release, with ffi)
-      shell: bash
-      run: cargo build --release --features ffi --locked
-    - name: Resolve native library path
-      shell: bash
-      run: |
-        case "${{ runner.os }}" in
-          Windows) f="$GITHUB_WORKSPACE/target/release/rust_ethernet_ip.dll";;
-          macOS)   f="$GITHUB_WORKSPACE/target/release/librust_ethernet_ip.dylib";;
-          *)       f="$GITHUB_WORKSPACE/target/release/librust_ethernet_ip.so";;
-        esac
-        echo "RUST_ETHERNET_IP_NATIVE_LIB=$f" >> "$GITHUB_ENV"
-    - name: Check C header/export parity
-      shell: bash
-      run: python scripts/check-ffi-header-parity.py --library "$RUST_ETHERNET_IP_NATIVE_LIB"
-    - name: Configure C++ example
-      shell: bash
-      run: cmake -S examples/cpp -B target/cpp -DRUST_ETHERNET_IP_NATIVE_LIB="$RUST_ETHERNET_IP_NATIVE_LIB"
-    - name: Build C++ example
-      shell: bash
-      run: cmake --build target/cpp --config Release
-    - name: Run C++ smoke
-      shell: bash
-      run: ctest --test-dir target/cpp --output-on-failure -C Release
 
   version-check:
     name: Version consistency
@@ -347,7 +280,7 @@ jobs:
     # Rust tarball readiness is validated by the dependency-order-aware job.
     # On an unpublished development line, a raw root `cargo package` cannot
     # resolve same-version sibling crates until they appear on crates.io.
-    needs: [test, python, release-readiness]
+    needs: [test, bindings, release-readiness]
     runs-on: ubuntu-latest
     steps:
     - uses: actions/checkout@v6
@@ -387,34 +320,23 @@ jobs:
         python -c "import rust_ethernet_ip; print('imported', rust_ethernet_ip.__name__)"
 
   build:
-    name: Build
-    needs: [test, python, msrv, audit, semver-checks, cpp, package, version-check, validate-agent-files, validate-wiki, release-readiness, agent-commit-tests, full-coverage-manifest]
-    runs-on: ${{ matrix.os }}
-    strategy:
-      matrix:
-        os: [ubuntu-latest, windows-latest, macos-latest]
-
+    name: Build (ubuntu-latest)
+    needs: [test, bindings, msrv, audit, semver-checks, package, version-check, validate-agent-files, validate-wiki, release-readiness, agent-commit-tests, full-coverage-manifest]
+    runs-on: ubuntu-latest
     steps:
     - uses: actions/checkout@v6
-
-    - name: Install Rust
-      uses: dtolnay/rust-toolchain@stable
-
-    - uses: Swatinem/rust-cache@v2
+    - name: Download verified native build
+      uses: actions/download-artifact@v8
       with:
-        shared-key: build
-
-    - name: Build Rust library
-      run: cargo build --release --features ffi --locked
+        name: ubuntu-latest-native
+        path: target/release
 
     - name: Setup .NET
-      if: matrix.os == 'ubuntu-latest'
       uses: actions/setup-dotnet@v5
       with:
         dotnet-version: '10.0.x'
 
     - name: Setup Node.js for the Web HMI example
-      if: matrix.os == 'ubuntu-latest'
       uses: actions/setup-node@v6
       with:
         node-version: '24'
@@ -422,24 +344,22 @@ jobs:
         cache-dependency-path: examples/CSharpWebHmi/frontend/package-lock.json
 
     - name: Build Web HMI frontend
-      if: matrix.os == 'ubuntu-latest'
       working-directory: examples/CSharpWebHmi/frontend
       run: |
         npm ci
         npm run build
 
     - name: Build C# library
-      if: matrix.os == 'ubuntu-latest'
       run: dotnet build csharp/RustEtherNetIp/RustEtherNetIp.csproj -c Release
 
     - name: Build C# Web HMI example
-      if: matrix.os == 'ubuntu-latest'
       run: dotnet build examples/CSharpWebHmi/CSharpWebHmi.csproj -c Release
 
     - name: Upload artifacts
       uses: actions/upload-artifact@v7
       with:
-        name: ${{ matrix.os }}-build
+        name: ubuntu-latest-build
+        if-no-files-found: error
         path: |
           target/release/librust_ethernet_ip.*
           target/release/rust_ethernet_ip.dll

@@ -1,6 +1,6 @@
 mod plc_sim;
 
-use plc_sim::{SimBehavior, SimulatedPlc};
+use plc_sim::{LaterFragmentFault, SimBehavior, SimulatedPlc};
 use rust_ethernet_ip::error::EtherNetIpError;
 use rust_ethernet_ip::{BatchConfig, BatchError, BatchOperation, EipClient, PlcValue};
 
@@ -172,6 +172,76 @@ async fn simulated_plc_large_custom_string_round_trips_with_fragmentation() {
         .await
         .expect("read back fragmented string");
     assert_eq!(read_back, updated);
+}
+
+#[tokio::test]
+async fn simulated_plc_large_udt_read_reassembles_fragments_byte_exact() {
+    // Logix repeats the abbreviated type prefix in every Read Tag Fragmented reply
+    // and counts the request offset in data bytes (captured on a CompactLogix 5380).
+    // A 1308-byte structure spans three fragments; position-encoded bytes expose any
+    // duplicated prefix or skipped data at the 492-byte fragment boundaries.
+    let sim = SimulatedPlc::start().await;
+    let addr = format!("{}", sim.address);
+
+    let mut client = EipClient::connect(&addr).await.expect("connect");
+
+    let before = sim.send_rr_count();
+    let value = client.read_tag("LARGE_UDT").await.expect("read large UDT");
+    let round_trips = sim.send_rr_count() - before;
+
+    let PlcValue::Udt(udt) = value else {
+        panic!("expected a UDT value, got {value:?}");
+    };
+    let mut expected = 0xC1AFu16.to_le_bytes().to_vec();
+    expected.extend((0..1308usize).map(|index| (index % 251) as u8));
+    assert_eq!(udt.data.len(), expected.len(), "reassembled length");
+    let first_mismatch = udt
+        .data
+        .iter()
+        .zip(expected.iter())
+        .position(|(actual, wanted)| actual != wanted);
+    assert_eq!(first_mismatch, None, "reassembled bytes differ");
+    // One plain Read Tag answered 0x06 without data, then three fragments.
+    assert_eq!(round_trips, 4, "CIP round trips for one large UDT read");
+}
+
+#[tokio::test]
+async fn malformed_later_fragment_fails_the_read_instead_of_returning_shifted_data() {
+    // The reassembled length cannot reveal a misplaced fragment, so anything
+    // but the expected type prefix must fail the read, and an empty partial
+    // fragment must not loop forever.
+    for (fault, expected) in [
+        (LaterFragmentFault::ChangedPrefix, "changed type prefix"),
+        (LaterFragmentFault::MissingPrefix, "changed type prefix"),
+        (LaterFragmentFault::EmptyPartial, "empty partial fragment"),
+    ] {
+        let sim = SimulatedPlc::start_with_behavior(SimBehavior {
+            later_fragment_fault: Some(fault),
+            ..SimBehavior::default()
+        })
+        .await;
+        let mut client = EipClient::connect(&format!("{}", sim.address))
+            .await
+            .expect("connect");
+
+        let before = sim.send_rr_count();
+        let error = client
+            .read_tag("LARGE_UDT")
+            .await
+            .expect_err("a malformed fragment must fail the read");
+        assert!(
+            matches!(&error, EtherNetIpError::Protocol(message)
+                if message.contains(expected) && message.contains("offset 492")),
+            "{fault:?}: {error}"
+        );
+        assert_eq!(
+            sim.send_rr_count() - before,
+            3,
+            "plain read, first fragment, malformed fragment: {fault:?}"
+        );
+        // The session is still usable.
+        client.read_tag("DINT_TAG").await.expect("next read");
+    }
 }
 
 #[tokio::test]

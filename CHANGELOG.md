@@ -9,6 +9,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- Detailed controller and program discovery now includes built-in Logix
+  `STRING` tags and labels packed BOOL arrays as `BOOL`. The array storage
+  code remains `0x00D3`.
 - Fixed `execute_batch` failing every operation of a batch when only some of
   them failed on a Logix controller. The controller answers such a Multiple
   Service Packet with general status `0x1E` (embedded service error) and still

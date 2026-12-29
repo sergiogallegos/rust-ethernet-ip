@@ -109,6 +109,18 @@ remain in the hardware matrix until promoted into a release gate.
 - C# wrapper for .NET integration
 - Python wrapper and service/data-pipeline examples
 
+### Reading Logix discovery metadata
+
+`discover_tags_detailed()` and `discover_program_tags()` report built-in
+Logix strings as `STRING` (`0x00CE`). The PLC identifies them with the
+standard structure handle `0x0FCE`. They have no user-defined template ID.
+Custom string structures continue to use UDT metadata.
+
+Packed BOOL arrays have the element name `BOOL` and storage code `0x00D3`
+(DWORD). Use an indexed path such as `Flags[31]` to access a single bit.
+Scalar BOOL uses `0x00C1`. The Rust `dimensions` vector indicates array
+rank during enumeration, with zero placeholders for unknown lengths.
+
 ### Which access pattern should I use?
 
 | Application need | Recommended pattern |

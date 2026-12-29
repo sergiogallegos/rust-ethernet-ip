@@ -1,6 +1,6 @@
 //! Restore-safe companion gate for batch, whole-UDT, and discovery coverage.
 
-use rust_ethernet_ip::{EipClient, PlcValue, RoutePath};
+use rust_ethernet_ip::{EipClient, PlcValue, RoutePath, TagAttributes};
 use std::env;
 use std::error::Error;
 use std::io;
@@ -42,6 +42,28 @@ struct Args {
 
 fn invalid(message: impl Into<String>) -> Box<dyn Error + Send + Sync> {
     Box::new(io::Error::other(message.into()))
+}
+
+fn check_discovery(
+    scope: &str,
+    tags: &[TagAttributes],
+) -> Result<(), Box<dyn Error + Send + Sync>> {
+    for (name, code, label, rank) in [
+        ("gTestUDT", 0xA0, "UDT", 0),
+        ("gTest_STRING", 0xCE, "STRING", 0),
+        ("gTestArray_BOOL", 0xD3, "BOOL", 1),
+    ] {
+        let tag = tags
+            .iter()
+            .find(|tag| tag.name == name)
+            .ok_or_else(|| invalid(format!("{scope} discovery omitted {name}")))?;
+        if tag.data_type != code || tag.data_type_name != label || tag.dimensions.len() != rank {
+            return Err(invalid(format!(
+                "{scope} expected {name} {label} (0x{code:04X}), rank {rank}, got {tag:?}"
+            )));
+        }
+    }
+    Ok(())
 }
 
 fn parse_args() -> Result<Args, Box<dyn Error + Send + Sync>> {
@@ -201,19 +223,12 @@ async fn run(args: Args) -> Result<(), Box<dyn Error + Send + Sync>> {
 
     println!("Phase 1 — controller discovery");
     let controller_tags = client.discover_tags_detailed().await?;
-    if !controller_tags.iter().any(|tag| tag.name == "gTestUDT") {
-        return Err(invalid("controller discovery did not return gTestUDT"));
-    }
+    check_discovery("controller", &controller_tags)?;
     println!("  PASS: {} controller tags", controller_tags.len());
 
     println!("Phase 2 — program discovery");
     let program_tags = client.discover_program_tags(&args.program).await?;
-    if !program_tags.iter().any(|tag| tag.name == "gTestUDT") {
-        return Err(invalid(format!(
-            "program discovery for {} did not return gTestUDT",
-            args.program
-        )));
-    }
+    check_discovery(&args.program, &program_tags)?;
     println!("  PASS: {} program tags", program_tags.len());
     for tag in &program_tags {
         println!("    {} ({})", tag.name, tag.data_type_name);

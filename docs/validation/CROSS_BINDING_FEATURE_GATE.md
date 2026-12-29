@@ -89,7 +89,10 @@ failure.
 
 ## Pass Criteria
 
-- Every supported discovery operation returns the expected `gTestUDT` tag.
+- Every supported discovery operation returns `gTestUDT`, `gTest_STRING`
+  as `STRING` (`0x00CE`) and `gTestArray_BOOL` as `BOOL` (`0x00D3`).
+  Rust also checks the rank in both scopes, including one dimension for
+  the packed BOOL array.
 - All four whole-UDT paths return a non-empty structure value.
 - All ten mixed batch-read results succeed; C# also passes the independent
   native `ExecuteBatch` read check.

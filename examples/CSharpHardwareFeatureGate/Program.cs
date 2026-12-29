@@ -118,6 +118,10 @@ internal static class Program
             var discovered = plc.DiscoverTagsDetailed();
             if (!discovered.Any(tag => tag.Name == "gTestUDT"))
                 throw new InvalidOperationException("Controller discovery did not return gTestUDT");
+            if (!discovered.Any(tag => tag.Name == "gTest_STRING" && tag.DataType == 0xCE && tag.DataTypeName == "STRING"))
+                throw new InvalidOperationException("Expected gTest_STRING as STRING (0x00CE)");
+            if (!discovered.Any(tag => tag.Name == "gTestArray_BOOL" && tag.DataType == 0xD3 && tag.DataTypeName == "BOOL"))
+                throw new InvalidOperationException("Expected gTestArray_BOOL as BOOL (0x00D3)");
             Console.WriteLine($"  PASS: {discovered.Count} controller tags");
             Console.WriteLine("Phase 2 — program discovery: N/A (not exposed by the C# 1.2.x wrapper)");
 

@@ -197,10 +197,20 @@ int main(int argc, char **argv)
         EipTagDiscoveryResult discovery {};
         const int discovery_result = eip_discover_tags_detailed_by_id(client_id, &discovery);
         bool found_test_udt = false;
+        bool found_string = false;
+        bool found_bool_array = false;
         if (discovery_result == 0 && discovery.success) {
             for (int index = 0; index < discovery.tag_count; ++index) {
-                const char *name = discovery.tags[index].name;
-                if (name != nullptr && std::string(name) == "gTestUDT") found_test_udt = true;
+                const auto &tag = discovery.tags[index];
+                if (!tag.name) continue;
+                const std::string name(tag.name);
+                if (name == "gTestUDT") found_test_udt = true;
+                if (!tag.data_type_name) continue;
+                const std::string label(tag.data_type_name);
+                if (name == "gTest_STRING" && tag.data_type == 0xCE && label == "STRING")
+                    found_string = true;
+                if (name == "gTestArray_BOOL" && tag.data_type == 0xD3 && label == "BOOL")
+                    found_bool_array = true;
             }
         }
         const int discovered_count = discovery.tag_count;
@@ -210,6 +220,8 @@ int main(int argc, char **argv)
         eip_free_tag_discovery_result(&discovery);
         if (discovery_result != 0 || !found_test_udt)
             throw std::runtime_error("controller discovery failed or omitted gTestUDT: " + discovery_error);
+        if (!found_string) throw std::runtime_error("Expected gTest_STRING as STRING (0x00CE)");
+        if (!found_bool_array) throw std::runtime_error("Expected gTestArray_BOOL as BOOL (0x00D3)");
         std::cout << "  PASS: " << discovered_count << " controller tags\n";
         std::cout << "Phase 2 — program discovery: N/A (not exposed by the C ABI in 1.2.x)\n";
 

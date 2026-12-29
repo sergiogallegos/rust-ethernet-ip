@@ -3195,6 +3195,7 @@ impl EipClient {
             0x00CA => "REAL".to_string(),
             0x00CB => "LREAL".to_string(),
             0x00CE => "STRING".to_string(),
+            values::BOOL_ARRAY_DWORD => "DWORD".to_string(),
             0x00A0 => "UDT".to_string(),
             _ => format!("UNKNOWN(0x{:04X})", data_type),
         }
@@ -3375,12 +3376,17 @@ impl EipClient {
                 !is_structure && !reserved && (0x0001..=0x00FF).contains(&type_param);
             let is_user_structure =
                 is_structure && !reserved && (0x0100..=0x0EFF).contains(&type_param);
+            // Logix reports the built-in STRING outside the user template range.
+            let is_string =
+                is_structure && !reserved && type_param == values::STANDARD_STRING_HANDLE;
 
-            if !is_user_atomic && !is_user_structure {
+            if !is_user_atomic && !is_user_structure && !is_string {
                 continue;
             }
 
-            let data_type = if is_structure {
+            let data_type = if is_string {
+                values::STRING
+            } else if is_user_structure {
                 0x00A0
             } else if (raw_tag_type & 0x00FF) == 0x00C1 {
                 0x00C1
@@ -3388,17 +3394,14 @@ impl EipClient {
                 type_param
             };
 
-            let template_instance_id = if is_structure && !reserved {
-                Some(type_param as u32)
-            } else {
-                None
-            };
+            let template_instance_id = is_user_structure.then_some(u32::from(type_param));
 
             tags.push(TagAttributes {
                 name: tag_name,
                 data_type,
-                data_type_name: if is_structure {
-                    "UDT".to_string()
+                // Preserve the storage code while describing the logical array element.
+                data_type_name: if array_dims > 0 && data_type == values::BOOL_ARRAY_DWORD {
+                    "BOOL".to_string()
                 } else {
                     self.get_data_type_name(data_type)
                 },
@@ -5125,6 +5128,56 @@ mod discovery_tests {
         assert_eq!(page.tags[0].name, "Rate");
         assert_eq!(page.tags[0].data_type, 0x00C4);
         assert_eq!(page.tags[0].data_type_name, "DINT");
+    }
+
+    #[test]
+    fn discovery_logix_string_and_packed_bool_metadata() {
+        use super::udt::TagScope;
+        let client = EipClient::new_unconnected_for_testing();
+        let mut response = vec![0xD5, 0, 0, 0];
+        // Symbol types observed on a 5069-L330ERM, followed by boundary cases.
+        for (id, (name, symbol)) in [
+            ("Text", 0x8FCE_u16),
+            ("Bits", 0x20D3),
+            ("Texts", 0xAFCE),
+            ("Word", 0x00D3),
+            ("Custom", 0x8EFF),
+            ("Other", 0x8FCF),
+            ("Reserved", 0x9FCE),
+            ("Invalid", 0x0FCE),
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            response.extend((id as u32 + 1).to_le_bytes());
+            response.extend((name.len() as u16).to_le_bytes());
+            response.extend(name.as_bytes());
+            response.extend(symbol.to_le_bytes());
+        }
+        for scope in [
+            TagScope::Controller,
+            TagScope::Program("TestProgram".into()),
+        ] {
+            let page = client
+                .parse_tag_list_response_page(&response, scope.clone())
+                .expect("symbol list");
+            assert_eq!(page.last_instance_id, Some(8));
+            assert_eq!(page.tags.len(), 5);
+            for (tag, (name, code, label, rank, template)) in page.tags.iter().zip([
+                ("Text", 0xCE, "STRING", 0, None),
+                ("Bits", 0xD3, "BOOL", 1, None),
+                ("Texts", 0xCE, "STRING", 1, None),
+                ("Word", 0xD3, "DWORD", 0, None),
+                ("Custom", 0xA0, "UDT", 0, Some(0xEFF)),
+            ]) {
+                assert_eq!(tag.scope, scope);
+                assert_eq!(tag.name, name);
+                assert_eq!(tag.data_type, code);
+                assert_eq!(tag.data_type_name, label);
+                assert_eq!(tag.dimensions.len(), rank);
+                assert_eq!(tag.template_instance_id, template);
+            }
+        }
     }
 
     #[test]

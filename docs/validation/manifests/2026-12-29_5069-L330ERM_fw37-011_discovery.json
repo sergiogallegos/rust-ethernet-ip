@@ -1,0 +1,322 @@
+{
+  "date": "2026-12-29",
+  "base_commit": "9ecff134226becdc2574fb60882ba5a3c666a140",
+  "tester": "Codex GPT-6",
+  "model": "5069-L330ERM/A",
+  "firmware": "37.011",
+  "route": [
+    1,
+    0
+  ],
+  "project": "Regression37",
+  "final_mode": "Program",
+  "acd_sha256": "e9bd136cca8c4968fbbb0006b1bc6150ed0456d07f2bd11fbf50f703f9187a35",
+  "dll_sha256": "5be8ab7d2a23dd63a5c1525693bed6f8165d142b6c6db6ba667942147c9432d8",
+  "manifest_sha256": "026bdaeadd1f9694c7fa931a1f16a4be94883ee30d1742203a2042485a173c28",
+  "settled_snapshot_sha256": "9e04f720a3717d6600ae0b49ccf54989c763b29383837dce792026ebb23f610e",
+  "bindings": {
+    "rust": {
+      "full": "pass",
+      "reads": 2304,
+      "writes": 2285,
+      "verified": 2285,
+      "anomalies": 0,
+      "settle_samples": 18,
+      "settled_checked": 2285,
+      "companion": "pass",
+      "restored": 4,
+      "whole_udts": 4,
+      "mixed_reads": 10,
+      "controller_discovery": "pass",
+      "program_discovery": "pass"
+    },
+    "python": {
+      "full": "pass",
+      "reads": 2304,
+      "writes": 2285,
+      "verified": 2285,
+      "anomalies": 0,
+      "settle_samples": 18,
+      "settled_checked": 2285,
+      "companion": "pass",
+      "restored": 4,
+      "whole_udts": 4,
+      "mixed_reads": 10,
+      "controller_discovery": "n/a",
+      "program_discovery": "n/a"
+    },
+    "csharp": {
+      "full": "pass",
+      "reads": 2304,
+      "writes": 2285,
+      "verified": 2285,
+      "anomalies": 0,
+      "settle_samples": 18,
+      "settled_checked": 2285,
+      "companion": "pass",
+      "restored": 4,
+      "whole_udts": 4,
+      "mixed_reads": 10,
+      "controller_discovery": "pass",
+      "program_discovery": "n/a"
+    },
+    "cpp": {
+      "full": "pass",
+      "reads": 2304,
+      "writes": 2285,
+      "verified": 2285,
+      "anomalies": 0,
+      "settle_samples": 18,
+      "settled_checked": 2285,
+      "companion": "pass",
+      "restored": 4,
+      "whole_udts": 4,
+      "mixed_reads": 10,
+      "controller_discovery": "pass",
+      "program_discovery": "n/a"
+    }
+  },
+  "category_columns": [
+    "read_ok",
+    "read_fail",
+    "write_ok",
+    "write_fail",
+    "verify_ok",
+    "verify_fail"
+  ],
+  "identical_categories": {
+    "ctrl.BOOL_array": [
+      128,
+      0,
+      128,
+      0,
+      128,
+      0
+    ],
+    "ctrl.DINT_array": [
+      100,
+      0,
+      100,
+      0,
+      100,
+      0
+    ],
+    "ctrl.INT_array": [
+      200,
+      0,
+      200,
+      0,
+      200,
+      0
+    ],
+    "ctrl.Large_DINT": [
+      1000,
+      0,
+      1000,
+      0,
+      1000,
+      0
+    ],
+    "ctrl.REAL_array": [
+      50,
+      0,
+      50,
+      0,
+      50,
+      0
+    ],
+    "ctrl.STRING": [
+      1,
+      0,
+      1,
+      0,
+      1,
+      0
+    ],
+    "ctrl.UDT_members": [
+      5,
+      0,
+      5,
+      0,
+      5,
+      0
+    ],
+    "ctrl.UDT_nested": [
+      35,
+      0,
+      35,
+      0,
+      35,
+      0
+    ],
+    "ctrl.UDT_whole": [
+      1,
+      0,
+      0,
+      0,
+      0,
+      0
+    ],
+    "ctrl.UDTarr_elem_members": [
+      50,
+      0,
+      50,
+      0,
+      50,
+      0
+    ],
+    "ctrl.UDTarr_elem_nested": [
+      350,
+      0,
+      350,
+      0,
+      350,
+      0
+    ],
+    "ctrl.UDTarr_element": [
+      10,
+      0,
+      0,
+      0,
+      0,
+      0
+    ],
+    "ctrl.UDTarr_whole": [
+      1,
+      0,
+      0,
+      0,
+      0,
+      0
+    ],
+    "prog.BOOL_array": [
+      100,
+      0,
+      100,
+      0,
+      100,
+      0
+    ],
+    "prog.DINT_array": [
+      100,
+      0,
+      100,
+      0,
+      100,
+      0
+    ],
+    "prog.REAL_array": [
+      50,
+      0,
+      50,
+      0,
+      50,
+      0
+    ],
+    "prog.STRING": [
+      1,
+      0,
+      1,
+      0,
+      1,
+      0
+    ],
+    "prog.UDT_members": [
+      5,
+      0,
+      5,
+      0,
+      5,
+      0
+    ],
+    "prog.UDT_nested": [
+      35,
+      0,
+      35,
+      0,
+      35,
+      0
+    ],
+    "prog.UDT_whole": [
+      1,
+      0,
+      0,
+      0,
+      0,
+      0
+    ],
+    "prog.UDTarr_elem_members": [
+      25,
+      0,
+      25,
+      0,
+      25,
+      0
+    ],
+    "prog.UDTarr_elem_nested": [
+      50,
+      0,
+      50,
+      0,
+      50,
+      0
+    ],
+    "prog.UDTarr_element": [
+      5,
+      0,
+      0,
+      0,
+      0,
+      0
+    ],
+    "prog.UDTarr_whole": [
+      1,
+      0,
+      0,
+      0,
+      0,
+      0
+    ]
+  },
+  "rust_probes": {
+    "fragment_bytes": 1600,
+    "fragments": 4,
+    "matching_dints": 400,
+    "packed_bool_restored": true,
+    "mixed_continue": [
+      "ok",
+      "0x04",
+      "ok"
+    ],
+    "mixed_stop": "0x1E"
+  },
+  "discovery": {
+    "controller_count": 10,
+    "program_count": 6,
+    "standard_string": {
+      "symbol": "0x8FCE",
+      "code": "0x00CE",
+      "name": "STRING"
+    },
+    "packed_bool_array": {
+      "symbol": "0x20D3",
+      "code": "0x00D3",
+      "name": "BOOL"
+    }
+  },
+  "working_tree_sha256_lf": {
+    "src/client.rs": "a1855bd254c79be9f35c2ae42b7755b8ceaf1d257578e4a24ed182b43b599171",
+    "examples/hardware_feature_gate.rs": "60fb7e4a68b15d3c564850ea3a7dfc7ec0d40f36e5211dcf1677b608b071e920",
+    "examples/CSharpHardwareFeatureGate/Program.cs": "3721f9d2d84df853330cbb0ce5007c9b8edd6301a4c5d404a75211ef9209e7cd",
+    "examples/cpp/hardware_feature_gate.cpp": "988b7c7fe7329f78f3e5b5b1be46be83f7ee8ec7b63bf09f8479519cde141a75"
+  },
+  "offline": {
+    "workspace_passed": 355,
+    "workspace_ignored": 52,
+    "simulator": 44,
+    "python": 11,
+    "csharp": 6,
+    "ctest": 4,
+    "ffi_exports": 60
+  }
+}

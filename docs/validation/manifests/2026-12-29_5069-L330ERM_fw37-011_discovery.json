@@ -1,25 +1,41 @@
 {
+  "schema_version": 1,
+  "source": "docs/validation/2026-12-29_5069-L330ERM_fw37-011_discovery.md",
   "date": "2026-12-29",
-  "base_commit": "9ecff134226becdc2574fb60882ba5a3c666a140",
-  "tester": "Codex GPT-6",
-  "model": "5069-L330ERM/A",
-  "firmware": "37.011",
-  "route": [
-    1,
-    0
-  ],
-  "project": "Regression37",
-  "final_mode": "Program",
-  "acd_sha256": "e9bd136cca8c4968fbbb0006b1bc6150ed0456d07f2bd11fbf50f703f9187a35",
-  "dll_sha256": "5be8ab7d2a23dd63a5c1525693bed6f8165d142b6c6db6ba667942147c9432d8",
-  "manifest_sha256": "026bdaeadd1f9694c7fa931a1f16a4be94883ee30d1742203a2042485a173c28",
-  "settled_snapshot_sha256": "9e04f720a3717d6600ae0b49ccf54989c763b29383837dce792026ebb23f610e",
-  "bindings": {
-    "rust": {
-      "full": "pass",
-      "reads": 2304,
-      "writes": 2285,
-      "verified": 2285,
+  "repository_commit": "923a96ccdc9b21cecacacd85b63ee15c4dba43b9",
+  "library_version": "1.2.1",
+  "target": {
+    "family": "CompactLogix 5380",
+    "catalog": "5069-L330ERM/A",
+    "firmware": "37.011",
+    "topology": "Embedded Ethernet, Dual-IP, slot 0, CIP route [1, 0]",
+    "route": [
+      1,
+      0
+    ]
+  },
+  "scope": {
+    "manifest": "examples/full_coverage_tags.json",
+    "total_paths": 2304,
+    "writeable_paths": 2285,
+    "read_only_paths": 19
+  },
+  "bindings": [
+    {
+      "name": "rust",
+      "result": "pass",
+      "reads": {
+        "passed": 2304,
+        "total": 2304
+      },
+      "writes": {
+        "passed": 2285,
+        "total": 2285
+      },
+      "verify": {
+        "passed": 2285,
+        "total": 2285
+      },
       "anomalies": 0,
       "settle_samples": 18,
       "settled_checked": 2285,
@@ -30,11 +46,21 @@
       "controller_discovery": "pass",
       "program_discovery": "pass"
     },
-    "python": {
-      "full": "pass",
-      "reads": 2304,
-      "writes": 2285,
-      "verified": 2285,
+    {
+      "name": "python",
+      "result": "pass",
+      "reads": {
+        "passed": 2304,
+        "total": 2304
+      },
+      "writes": {
+        "passed": 2285,
+        "total": 2285
+      },
+      "verify": {
+        "passed": 2285,
+        "total": 2285
+      },
       "anomalies": 0,
       "settle_samples": 18,
       "settled_checked": 2285,
@@ -45,11 +71,21 @@
       "controller_discovery": "n/a",
       "program_discovery": "n/a"
     },
-    "csharp": {
-      "full": "pass",
-      "reads": 2304,
-      "writes": 2285,
-      "verified": 2285,
+    {
+      "name": "csharp",
+      "result": "pass",
+      "reads": {
+        "passed": 2304,
+        "total": 2304
+      },
+      "writes": {
+        "passed": 2285,
+        "total": 2285
+      },
+      "verify": {
+        "passed": 2285,
+        "total": 2285
+      },
       "anomalies": 0,
       "settle_samples": 18,
       "settled_checked": 2285,
@@ -60,11 +96,21 @@
       "controller_discovery": "pass",
       "program_discovery": "n/a"
     },
-    "cpp": {
-      "full": "pass",
-      "reads": 2304,
-      "writes": 2285,
-      "verified": 2285,
+    {
+      "name": "cpp",
+      "result": "pass",
+      "reads": {
+        "passed": 2304,
+        "total": 2304
+      },
+      "writes": {
+        "passed": 2285,
+        "total": 2285
+      },
+      "verify": {
+        "passed": 2285,
+        "total": 2285
+      },
       "anomalies": 0,
       "settle_samples": 18,
       "settled_checked": 2285,
@@ -75,7 +121,17 @@
       "controller_discovery": "pass",
       "program_discovery": "n/a"
     }
-  },
+  ],
+  "restore": "settled",
+  "result": "pass",
+  "base_commit": "9ecff134226becdc2574fb60882ba5a3c666a140",
+  "tester": "Codex GPT-6",
+  "project": "Regression37",
+  "final_mode": "Program",
+  "acd_sha256": "e9bd136cca8c4968fbbb0006b1bc6150ed0456d07f2bd11fbf50f703f9187a35",
+  "dll_sha256": "5be8ab7d2a23dd63a5c1525693bed6f8165d142b6c6db6ba667942147c9432d8",
+  "manifest_sha256": "026bdaeadd1f9694c7fa931a1f16a4be94883ee30d1742203a2042485a173c28",
+  "settled_snapshot_sha256": "9e04f720a3717d6600ae0b49ccf54989c763b29383837dce792026ebb23f610e",
   "category_columns": [
     "read_ok",
     "read_fail",
